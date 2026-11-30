@@ -128,6 +128,62 @@ def test_present_reference_link_not_flagged(tmp_path):
     assert "dangling-reference" not in _rules(findings)
 
 
+def test_absolute_path_reference_not_flagged(tmp_path):
+    """/Users/.../references/x.md is an absolute path, not a skill-relative link."""
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + (
+        "\nThe profile lives at /Users/somebody/skills/my-skill/references/detail.md.\n"
+    )
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
+def test_home_relative_reference_not_flagged(tmp_path):
+    """~/.../references/y.md points at a home directory, not at the skill."""
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + "\nCopy it from ~/.hermes/skills/my-skill/references/y.md first.\n"
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
+def test_url_segment_not_flagged(tmp_path):
+    """A URL that happens to contain assets/ is not a skill-relative link."""
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + (
+        "\nSee https://example.test/workers/static-assets/migration-guides/v1.md for the chart.\n"
+    )
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
+def test_explicit_relative_reference_still_flagged_when_missing(tmp_path):
+    """./references and nested-path references are still skill-relative."""
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + (
+        "\nSee ./references/missing.md and qa/references/also-missing.md for detail.\n"
+    )
+    findings = lint_content(content, skill_dir=skill_dir)
+    dangling = [f for f in findings if f.rule == "dangling-reference"]
+    assert len(dangling) == 2
+
+
+def test_explicit_relative_reference_not_flagged_when_present(tmp_path):
+    skill_dir = tmp_path / "my-skill"
+    (skill_dir / "references").mkdir(parents=True)
+    (skill_dir / "references" / "present.md").write_text("x")
+    (skill_dir / "qa" / "references").mkdir(parents=True)
+    (skill_dir / "qa" / "references" / "present.md").write_text("x")
+    content = CLEAN + (
+        "\nSee ./references/present.md and qa/references/present.md for detail.\n"
+    )
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
 def test_posix_primitive_without_platforms_warns(tmp_path):
     skill_dir = tmp_path / "my-skill"
     (skill_dir / "scripts").mkdir(parents=True)

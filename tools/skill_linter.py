@@ -28,6 +28,27 @@ def _default_skill_desc_limit() -> int:
 
 get_skill_desc_limit = getattr(_skill_utils, "get_skill_desc_limit", _default_skill_desc_limit)
 
+# Characters that end the "run" of text preceding a dangling-link match: the match is a
+# skill-relative link only when nothing that continues a path/URL sits right before it.
+_PATH_RUN_DELIMITERS = frozenset(" \t\r\n`'\"()[]|")
+
+
+def _is_external_link_target(body: str, start: int) -> bool:
+    """True when the match at ``start`` is the tail of a URL or of an absolute path.
+
+    ``re.finditer`` matches ``references/``/``assets/``/``templates/`` from any position, so
+    ``https://host/static-assets/x.md`` and ``/Users/me/skill/references/y.md`` both yield a
+    match that starts mid-token. Walk back over the run of non-delimiter characters and treat
+    the match as external when that run is URL-shaped (``://``), root-absolute (``/``) or
+    home-relative (``~/``).
+    """
+    i = start
+    while i > 0 and body[i - 1] not in _PATH_RUN_DELIMITERS:
+        i -= 1
+    prefix = body[i:start]
+    return "://" in prefix or prefix.startswith("/") or prefix.startswith("~/")
+
+
 # Shell utilities already wrapped as native tools; naming them in prose steers
 # the model to a raw shell call. banned token -> native tool to name instead.
 _SHELL_UTIL_TO_TOOL: dict[str, str] = {
@@ -164,6 +185,8 @@ def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
     # `scripts/` is excluded because dev skills legitimately cite repo-root scripts.
     seen: set[str] = set()
     for match in re.finditer(r"(references|templates|assets)/[\w./-]+", body):
+        if _is_external_link_target(body, match.start()):  # tail of a URL or absolute path
+            continue
         rel = match.group(0)
         if rel in seen or "*" in rel or rel.endswith("/"):  # dupes, placeholders, globs
             continue
