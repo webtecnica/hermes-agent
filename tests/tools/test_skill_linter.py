@@ -128,6 +128,60 @@ def test_present_reference_link_not_flagged(tmp_path):
     assert "dangling-reference" not in _rules(findings)
 
 
+def test_absolute_path_reference_not_flagged(tmp_path):
+    # A match that starts inside an absolute path is not a skill-relative reference.
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + "\nSee /Library/Preferences/app/skill/references/x.md for detail.\n"
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
+def test_home_relative_reference_not_flagged(tmp_path):
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + "\nSee ~/.hermes/skills/other/references/y.md for detail.\n"
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
+def test_url_with_assets_segment_not_flagged(tmp_path):
+    # `static-assets/` makes the regex match `assets/...` inside a URL.
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + (
+        "\nSee https://developers.cloudflare.com/workers/static-assets/"
+        "migration-guides/migrate-from-pages/example.html for detail.\n"
+    )
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
+def test_relative_reference_shapes_still_checked(tmp_path):
+    skill_dir = tmp_path / "my-skill"
+    for sub in ("references", "qa/references"):
+        (skill_dir / sub).mkdir(parents=True)
+        (skill_dir / sub / "detail.md").write_text("x")
+    present = CLEAN + "\nSee ./references/detail.md and qa/references/detail.md for detail.\n"
+    assert "dangling-reference" not in _rules(lint_content(present, skill_dir=skill_dir))
+    missing = CLEAN + "\nSee ./references/gone-a.md and qa/references/gone-b.md for detail.\n"
+    findings = [f for f in lint_content(missing, skill_dir=skill_dir)
+                if f.rule == "dangling-reference"]
+    assert len(findings) == 2
+    assert "'references/gone-a.md'" in findings[0].message
+    assert "'references/gone-b.md'" in findings[1].message
+
+
+def test_dir_reference_prefix_not_flagged(tmp_path):
+    # The skill directory followed by assets/music/cues/ stays a skill path, not a URL.
+    skill_dir = tmp_path / "my-skill"
+    (skill_dir / "assets" / "music" / "cues").mkdir(parents=True)
+    (skill_dir / "assets" / "music" / "cues" / "intro.wav").write_text("x")
+    content = CLEAN + f"\nSee {skill_dir}/assets/music/cues/intro.wav for detail.\n"
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
 def test_posix_primitive_without_platforms_warns(tmp_path):
     skill_dir = tmp_path / "my-skill"
     (skill_dir / "scripts").mkdir(parents=True)

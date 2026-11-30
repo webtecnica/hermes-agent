@@ -136,6 +136,26 @@ def _check_frontmatter(frontmatter: dict[str, Any], skill_dir: Optional[Path]) -
                         f"expected a subset of {sorted(valid)}.")
 
 
+# Dangling links. Only references/, templates/, assets/ are reliably skill-owned;
+# `scripts/` is excluded because dev skills legitimately cite repo-root scripts.
+_SKILL_PATH_RE = re.compile(r"(references|templates|assets)/[\w./-]+")
+# A match is only a skill-relative path when it starts a token. Inside a longer path the
+# regex lands mid-token: `/Library/.../references/x.md`, `~/skills/x/references/y.md` and
+# `https://host/static-assets/photo.png` all yield a match that is not skill-relative.
+_PATH_PREFIX_BREAK = " \t\r\n`\"'()[]|<>"
+
+
+def _is_skill_relative_match(body: str, start: int) -> bool:
+    """True when the match at ``start`` begins a path token instead of the tail of one."""
+    i = start
+    while i > 0 and body[i - 1] not in _PATH_PREFIX_BREAK:
+        i -= 1
+    prefix = body[i:start]
+    if "://" in prefix or prefix.startswith("/") or prefix.startswith("~/"):
+        return False
+    return True
+
+
 def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
     if len(body) > _BODY_SOFT_BUDGET_CHARS:
         yield _warn("oversized-body",
@@ -163,9 +183,11 @@ def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
     # Dangling links. Only references/, templates/, assets/ are reliably skill-owned;
     # `scripts/` is excluded because dev skills legitimately cite repo-root scripts.
     seen: set[str] = set()
-    for match in re.finditer(r"(references|templates|assets)/[\w./-]+", body):
+    for match in _SKILL_PATH_RE.finditer(body):
         rel = match.group(0)
         if rel in seen or "*" in rel or rel.endswith("/"):  # dupes, placeholders, globs
+            continue
+        if not _is_skill_relative_match(body, match.start()):
             continue
         seen.add(rel)
         if not (skill_dir / rel).exists():
