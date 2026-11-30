@@ -451,6 +451,34 @@ _ACTION_SUGGESTIONS = {
     "input_text": "type", "screenshot": "capture", "get_window_state": "capture", "left_click": "click", "mouse_click": "click",
 }
 
+def _input_target_id_mismatch(backend, action: str, args: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Sticky-target ``pid``/``window_id`` proof for an input action, or None when nothing is proved.
+
+    ``_target_args`` builds every input action from ``self._active_pid``/``_active_window_id``, so a ``pid`` or
+    ``window_id`` sent with an input action is dropped silently and the input lands in the last captured window
+    (NousResearch/hermes-agent#162012). Compare the requested ids with ``_last_target`` (written by every
+    capture/focus_app) and return ``{"field", "requested", "target"}`` for a provable mismatch. A missing
+    ``_last_target`` or a missing id for the requested field means unknown, not wrong -> None (fail open, like
+    ``_input_target_mismatch``).
+    """
+    spec = _ACTIONS.get(action)
+    if spec is None or not spec.input:  # reads (capture) do accept pid/window_id as real targeting parameters
+        return None
+    target = getattr(backend, "_last_target", None)
+    if not isinstance(target, dict) or not target:
+        return None
+    for field in ("pid", "window_id"):
+        requested, captured = args.get(field), target.get(field)
+        if requested is None or captured is None:
+            continue  # not named, or not known for the sticky target: never refuse on proof we lack
+        try:
+            same = int(requested) == int(captured)
+        except (TypeError, ValueError):
+            continue  # malformed id: fail open and let the backend's own validation report it
+        if not same:
+            return {"field": field, "requested": requested, "target": target}
+    return None
+
 def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fence: Callable[[], None] = lambda: None,
               session_id: Optional[str] = None) -> Any:
     """``fence`` raises when the screen lease moved since admission; capture paths call it as soon as the
@@ -468,6 +496,16 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
             f"{action} would go to the current target {mismatch!r}, not {requested_app.strip()!r} "
             "— input actions always hit the sticky target from the last capture/focus_app. "
             f"Call capture(app={requested_app.strip()!r}) or focus_app first, then retry.")})
+    # pid= / window_id= guard: same contract as app=, for the ids _target_args discards. Only a provable
+    # mismatch (both sides known) is refused; an unknown sticky target stays fail-open.
+    if (id_mismatch := _input_target_id_mismatch(backend, action, args)) is not None:
+        target = id_mismatch["target"]
+        current = " ".join(f"{k}={target[k]}" for k in ("pid", "window_id") if target.get(k) is not None)
+        requested = " ".join(f"{k}={args[k]}" for k in ("pid", "window_id") if args.get(k) is not None)
+        return json.dumps({"ok": False, "action": action, "code": "input_target_mismatch", "error": (
+            f"{action} would go to the current target {current}, not {requested} "
+            "— input actions always hit the sticky target from the last capture/focus_app. "
+            f"Call capture({requested.replace(' ', ', ')}) or focus_app first, then retry.")})
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
     # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa).

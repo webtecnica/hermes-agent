@@ -64,14 +64,20 @@ _PROPERTIES: dict[str, Any] = {
         "type": "integer",
         "description": (
             "Optional exact process target for action='capture'. Pair with window_id when "
-            "discovery cannot resolve an X11 app."
+            "discovery cannot resolve an X11 app. On an input action (click, type, key, ...) it "
+            "must match the pid of the last capture/focus target: a different pid is refused "
+            "with code='input_target_mismatch' and nothing is delivered. To act on another "
+            "process, capture(pid=..., window_id=...) it first."
         ),
     },
     "window_id": {
         "type": "integer",
         "description": (
             "Optional exact native window target for action='capture'. Pair with pid when an "
-            "external cua-driver list_windows lookup has already identified the window."
+            "external cua-driver list_windows lookup has already identified the window. On an "
+            "input action it must match the window_id of the last capture/focus target: a "
+            "different window_id is refused with code='input_target_mismatch' and nothing is "
+            "delivered. To act on another window, capture it with its pid/window_id first."
         ),
     },
     "element": {

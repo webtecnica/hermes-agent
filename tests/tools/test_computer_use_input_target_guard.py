@@ -14,8 +14,11 @@ from tools.computer_use.tool import (
     _input_target_mismatch,
 )
 
-def _backend(last_app):
-    return SimpleNamespace(_last_app=last_app)
+def _backend(last_app, pid=None, window_id=None):
+    backend = SimpleNamespace(_last_app=last_app, _active_pid=pid, _active_window_id=window_id)
+    backend._last_target = ({"pid": pid, "window_id": window_id}
+                            if pid is not None or window_id is not None else None)
+    return backend
 
 # ── mismatch predicate ──────────────────────────────────────────────────
 
@@ -75,5 +78,75 @@ def test_type_without_app_unchanged():
     backend.type_text = lambda text, **kw: _fake_action_result()
     out = _dispatch_result(backend, "type", {"text": "9"})
     assert out.get("ok") is True
+
+# ── pid / window_id guard ───────────────────────────────────────────────
+# The sticky target is (pid, window_id) from the last capture/focus_app. An input action that names a
+# different pid/window_id used to be delivered to the sticky target anyway (the ids were dropped), reporting
+# ok:true for input that landed in another window. Same refusal contract as the app= guard.
+
+_STICKY_PID, _STICKY_WINDOW = 4242, 9001
+
+def _tracking_backend(pid=_STICKY_PID, window_id=_STICKY_WINDOW):
+    """Sticky-target backend that records every input call that reaches it."""
+    backend = _backend("kcalc", pid=pid, window_id=window_id)
+    backend.calls = []
+    backend.type_text = lambda text, **kw: (backend.calls.append(("type_text", text)),
+                                            _fake_action_result())[1]
+    backend.click = lambda **kw: (backend.calls.append(("click", kw)), _fake_action_result("click"))[1]
+    return backend
+
+def test_type_with_mismatched_pid_refused():
+    backend = _tracking_backend()
+    out = _dispatch_result(backend, "type", {"text": "777", "pid": 1111})
+    assert out["ok"] is False
+    assert out["code"] == "input_target_mismatch"
+    assert "pid=4242" in out["error"] and "pid=1111" in out["error"]
+    assert "capture(pid=1111)" in out["error"]
+    assert backend.calls == []
+
+def test_click_with_mismatched_window_id_refused():
+    backend = _tracking_backend()
+    out = _dispatch_result(backend, "click", {"element": 3, "window_id": 7777})
+    assert out["ok"] is False
+    assert out["code"] == "input_target_mismatch"
+    assert "window_id=9001" in out["error"] and "window_id=7777" in out["error"]
+    assert "capture(window_id=7777)" in out["error"]
+    assert backend.calls == []
+
+def test_type_with_both_ids_mismatched_refused():
+    backend = _tracking_backend()
+    out = _dispatch_result(backend, "type", {"text": "x", "pid": 1111, "window_id": 7777})
+    assert out["code"] == "input_target_mismatch"
+    assert "pid=1111" in out["error"] and "window_id=7777" in out["error"]
+    assert backend.calls == []
+
+def test_matching_ids_reach_backend():
+    backend = _tracking_backend()
+    out = _dispatch_result(backend, "type", {"text": "hi", "pid": _STICKY_PID, "window_id": _STICKY_WINDOW})
+    assert out.get("ok") is True
+    assert backend.calls == [("type_text", "hi")]
+
+def test_ids_omitted_reach_backend():
+    """The common path names no ids and keeps today's behavior (sticky target)."""
+    backend = _tracking_backend()
+    out = _dispatch_result(backend, "type", {"text": "hi"})
+    assert out.get("ok") is True
+    assert backend.calls == [("type_text", "hi")]
+
+def test_unknown_sticky_target_fails_open():
+    """No captured target -> nothing proved, nothing refused (same fail-open as the app= guard)."""
+    backend = _tracking_backend(pid=None, window_id=None)
+    out = _dispatch_result(backend, "type", {"text": "hi", "pid": 1111, "window_id": 7777})
+    assert out.get("ok") is True
+    assert backend.calls == [("type_text", "hi")]
+
+def test_legacy_backend_without_last_target_fails_open():
+    """Older backends expose neither _last_target nor _active_*: fail open rather than guess."""
+    backend = SimpleNamespace(_last_app="kcalc")
+    backend.calls = []
+    backend.type_text = lambda text, **kw: (backend.calls.append(text), _fake_action_result())[1]
+    out = _dispatch_result(backend, "type", {"text": "hi", "pid": 1111})
+    assert out.get("ok") is True
+    assert backend.calls == ["hi"]
 
 # ── unknown-action suggestions ──────────────────────────────────────────
