@@ -142,7 +142,10 @@ _SKILL_PATH_RE = re.compile(r"(references|templates|assets)/[\w./-]+")
 # A match is only a skill-relative path when it starts a token. Inside a longer path the
 # regex lands mid-token: `/Library/.../references/x.md`, `~/skills/x/references/y.md` and
 # `https://host/static-assets/photo.png` all yield a match that is not skill-relative.
-_PATH_PREFIX_BREAK = " \t\r\n`\"'()[]|<>"
+# `<`/`>` stay out of the break set on purpose: the `<skill>/assets/...` placeholder is a
+# skill-relative path (the run then ends at `<`, not at a lone `/`), while autolinks such
+# as `<https://host/assets/x>` are still caught by the `://` check.
+_PATH_PREFIX_BREAK = " \t\r\n`\"'()[]|"
 
 
 def _is_skill_relative_match(body: str, start: int) -> bool:

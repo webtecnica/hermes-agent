@@ -157,6 +157,29 @@ def test_url_with_assets_segment_not_flagged(tmp_path):
     assert "dangling-reference" not in _rules(findings)
 
 
+def test_url_with_query_or_fragment_does_not_leak_a_reference(tmp_path):
+    # The regex stops at `?`/`#`, so the guard must drop the URL before its tail is
+    # resolved: a query string must not turn into a reference to a local file.
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + (
+        "\nSee https://host.example/assets/report.md?download=1 and "
+        "https://host.example/templates/page.html#top for detail.\n"
+    )
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
+def test_placeholder_skill_dir_prefix_still_checked(tmp_path):
+    # `<skill>/assets/...` is a skill-relative placeholder; the leading `<` must not make
+    # the match look absolute, so a missing target still warns.
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + "\nCopy `<skill>/assets/missing.wav` into the output directory.\n"
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" in _rules(findings)
+
+
 def test_relative_reference_shapes_still_checked(tmp_path):
     skill_dir = tmp_path / "my-skill"
     for sub in ("references", "qa/references"):
