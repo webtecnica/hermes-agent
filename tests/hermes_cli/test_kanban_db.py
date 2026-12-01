@@ -905,6 +905,69 @@ def test_request_review_rollback_discards_staged_copies(kanban_home):
 
 
 # ---------------------------------------------------------------------------
+# Completion evidence lands on the card itself (#162079)
+# ---------------------------------------------------------------------------
+
+
+def test_complete_task_with_summary_only_records_result_on_task(kanban_home):
+    """A summary-only completion must leave that prose in ``tasks.result``.
+
+    The UPDATE wrote ``result`` (NULL) while the run and the ``completed``
+    event carried the summary, so the card's own record was empty and the
+    payload reported ``result_len: 0`` for text it was shipping.
+    """
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="summary only")
+        summary = "Shipped the migration; the index rebuild is a follow-up."
+        assert kb.complete_task(conn, t, summary=summary) is True
+
+        task = kb.get_task(conn, t)
+        assert task.status == "done"
+        assert task.result == summary
+        completed = [e for e in kb.list_events(conn, t) if e.kind == "completed"][-1]
+        assert completed.payload["result_len"] == len(summary)
+        assert completed.payload["summary"] == summary
+
+
+def test_complete_task_explicit_result_wins_over_summary(kanban_home):
+    """``result`` is the recorded evidence when both are supplied; the summary
+    only feeds the handoff run/event preview."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="both supplied")
+        result = "Canonical result for the card."
+        assert kb.complete_task(
+            conn, t, result=result, summary="Short reviewer-facing handoff",
+        ) is True
+
+        assert kb.get_task(conn, t).result == result
+        completed = [e for e in kb.list_events(conn, t) if e.kind == "completed"][-1]
+        assert completed.payload["result_len"] == len(result)
+        assert completed.payload["summary"] == "Short reviewer-facing handoff"
+
+
+def test_edit_task_backfills_result_on_archived_but_not_on_running(kanban_home):
+    """``archived`` is terminal, so a card archived with a NULL result has no
+    other way back; a ``running`` card must still be refused."""
+    with kbc.connect() as conn:
+        archived = kb.create_task(conn, title="archived without result")
+        assert kb.archive_task(conn, archived) is True
+        assert kb.get_task(conn, archived).result is None
+
+        recovered = "Recovered from the closing run's summary."
+        assert kb.edit_task(conn, archived, result=recovered) is True
+        assert kb.get_task(conn, archived).result == recovered
+        assert kb.get_task(conn, archived).status == "archived"
+        edited = [e for e in kb.list_events(conn, archived) if e.kind == "edited"][-1]
+        assert edited.payload["result_len"] == len(recovered)
+        assert "result" in edited.payload["fields"]
+
+        running = kb.create_task(conn, title="still working")
+        assert kb.claim_task(conn, running) is not None
+        assert kb.edit_task(conn, running, result="too early") is False
+        assert kb.get_task(conn, running).result is None
+
+
+# ---------------------------------------------------------------------------
 # Deferred scratch cleanup for parent/child handoff (#33774)
 # ---------------------------------------------------------------------------
 

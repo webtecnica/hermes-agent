@@ -2610,7 +2610,9 @@ def complete_task(
     operator override) — otherwise :class:`LiveClaimError`, the same fence
     :func:`request_review` applies. With no active run the handoff fields survive via
     :func:`_synthesize_ended_run`. ``summary`` (defaults to ``result``) and
-    ``metadata`` land on the closing run for :func:`build_worker_context`.
+    ``metadata`` land on the closing run for :func:`build_worker_context`;
+    ``tasks.result`` gets ``result``, or ``summary`` when the caller sent no
+    result, so a summary-only completion is never stored as a NULL result.
     ``created_cards`` are verified first — a phantom id raises
     :class:`HallucinatedCardsError` after an auditable event; afterwards the
     prose is scanned for unresolvable ``t_<hex>`` refs (advisory event only).
@@ -2630,6 +2632,12 @@ def complete_task(
         conn, task_id, metadata, summary=summary, result=result,
     )
     handoff_summary = summary if summary is not None else result
+    # The card itself is the durable record of how the work ended: a
+    # summary-only completion must still land that text in ``tasks.result``,
+    # or the row reads as an empty result while only the run carries the prose
+    # (#162079). Never invent text: both absent stays NULL and the gate above
+    # already decided.
+    recorded_result = result if result is not None else summary
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
         return False
@@ -2663,7 +2671,7 @@ def complete_task(
                  WHERE id = ?
                    AND status IN ('running', 'ready', 'blocked', 'review')
                 """
-        params: tuple = (result, now, task_id)
+        params: tuple = (recorded_result, now, task_id)
         if expected_run_id is not None:
             sql += " AND current_run_id = ?"
             params = (*params, int(expected_run_id))
@@ -2689,7 +2697,7 @@ def complete_task(
             event_summary = _REVIEW_APPROVED_NOTE
         _append_event(
             conn, task_id, "completed",
-            _completed_event_payload(result, event_summary, verified_cards, metadata),
+            _completed_event_payload(recorded_result, event_summary, verified_cards, metadata),
             run_id=run_id,
         )
     _flag_phantom_prose_refs(conn, task_id, run_id, summary, result, verified_cards)
@@ -3010,14 +3018,19 @@ def edit_task(
     result: Optional[str] = None, summary: Optional[str] = None,
     metadata: Optional[dict] = None, board: Optional[str] = None,
 ) -> bool:
-    """Edit task fields, optionally backfilling a completed task's result."""
+    """Edit task fields, optionally backfilling a finished task's result.
+
+    ``result`` is accepted only on a terminal card (``done`` or ``archived``);
+    ``archived`` is terminal too, so this is the only door a card whose result
+    was left NULL has for the prose to come back from its run (#162079).
+    """
     changed_fields = [
         field for field, value in (("title", title), ("body", body), ("priority", priority))
         if value is not None
     ]
     with write_txn(conn):
         status = _task_status(conn, task_id)
-        if status is None or (result is not None and status != "done"):
+        if status is None or (result is not None and status not in ("done", "archived")):
             return False
         assignments = []
         params = []
