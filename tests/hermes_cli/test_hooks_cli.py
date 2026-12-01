@@ -202,6 +202,95 @@ class TestHooksDoctor:
         assert "skipped JSON smoke test" in out
 
 
+    def test_crashing_hook_is_reported_as_a_problem(self, tmp_path):
+        """#162259: a hook that dies before its first print (exit=1, empty stdout) must not be
+        announced as "ran clean" — the doctor's whole purpose is catching that crash."""
+        script = _hook_script(
+            tmp_path,
+            "#!/bin/sh\n"
+            "echo 'Traceback (most recent call last):' >&2\n"
+            "echo \"ModuleNotFoundError: No module named 'yaml'\" >&2\n"
+            "exit 1\n",
+        )
+        shell_hooks._record_approval("pre_llm_call", str(script))
+        cfg = {"hooks": {"pre_llm_call": [{"command": str(script), "timeout": 5}]}}
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+
+        assert "✗ exited 1" in out
+        # The stderr tail names the failure instead of forcing a trip to the runtime logs.
+        assert "ModuleNotFoundError" in out
+        assert "issue(s) found" in out
+        assert "ran clean" not in out
+        assert "All shell hooks look healthy" not in out
+
+
+    def test_nonzero_exit_with_valid_json_is_not_healthy(self, tmp_path):
+        """#162259: valid stdout must not mask a non-zero exit — the rc check cannot live only in
+        the empty-stdout branch."""
+        script = _hook_script(tmp_path, "#!/bin/sh\nprintf '{}\\n'\nexit 1\n")
+        shell_hooks._record_approval("pre_llm_call", str(script))
+        cfg = {"hooks": {"pre_llm_call": [{"command": str(script)}]}}
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+
+        assert "✗ exited 1" in out
+        assert "ran clean" not in out
+        assert "produced valid JSON" not in out
+        assert "All shell hooks look healthy" not in out
+
+
+    def test_clean_exit_with_empty_stdout_stays_observer_only(self, tmp_path):
+        """rc=0 + empty stdout is the legitimate observer-only hook: keep the existing ✓ text."""
+        script = _hook_script(tmp_path, "#!/bin/sh\nexit 0\n")
+        shell_hooks._record_approval("pre_llm_call", str(script))
+        cfg = {"hooks": {"pre_llm_call": [{"command": str(script)}]}}
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+
+        assert "✓ ran clean with empty stdout" in out
+        assert "All shell hooks look healthy" in out
+
+
+    def test_block_exit_on_blocking_event_is_rendered_apart_from_clean(self, tmp_path):
+        """exit 2 on a blocking-capable event is a block directive, not a crash
+        (agent/shell_hooks.py::_evaluate_result): render it distinctly, never as "ran clean",
+        and never behind a bare "All shell hooks look healthy" summary."""
+        script = _hook_script(tmp_path, "#!/bin/sh\nexit 2\n")
+        shell_hooks._record_approval("pre_tool_call", str(script))
+        cfg = {"hooks": {"pre_tool_call": [{"matcher": "terminal", "command": str(script)}]}}
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+
+        assert "• exited 2" in out
+        assert "BLOCKS on the synthetic payload" in out
+        assert "ran clean" not in out
+        # A legit guard is not a defect, but it is not silently "healthy" either.
+        assert "issue(s) found" not in out
+        assert "1 hook(s) BLOCK on the synthetic payload" in out
+        assert "All shell hooks look healthy" not in out
+
+
+    def test_fail_closed_hook_crashing_without_directive_is_a_problem(self, tmp_path):
+        """A fail_closed hook that exits 1 without a directive blocks every call at runtime
+        (_evaluate_result); doctor must surface it as a problem."""
+        script = _hook_script(tmp_path, "#!/bin/sh\nexit 1\n")
+        shell_hooks._record_approval("pre_tool_call", str(script))
+        cfg = {
+            "hooks": {
+                "pre_tool_call": [
+                    {"matcher": "terminal", "command": str(script), "fail_closed": True},
+                ],
+            },
+        }
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+
+        assert "✗ exited 1" in out
+        assert "issue(s) found" in out
+        assert "All shell hooks look healthy" not in out
+
+
 def test_print_run_result_shows_decision_for_error_and_timeout():
     """A failing hook's decision must be printed, not hidden by early returns (#115968).
 

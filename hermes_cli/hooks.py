@@ -283,15 +283,33 @@ def _cmd_doctor(_args) -> None:
         return
     print(f"Checking {len(specs)} configured shell hook(s)...\n")
     problems = 0
+    blocks = 0
     for spec in specs:
         print(f"  [{spec.event}] {spec.command}")
-        problems += _doctor_one(spec, shell_hooks)
+        spec_problems, spec_blocks = _doctor_one(spec, shell_hooks)
+        problems += spec_problems
+        blocks += spec_blocks
         print()
-    print(f"{problems} issue(s) found.  Fix before relying on these hooks." if problems else "All shell hooks look healthy.")
+    if problems:
+        print(f"{problems} issue(s) found.  Fix before relying on these hooks.")
+    elif blocks:
+        # A block exit is legitimate (see `_doctor_one` step 4), but calling it "healthy" would hide
+        # the one thing the operator needs to know: this hook stops the synthetic payload.
+        print(f"No issues found, but {blocks} hook(s) BLOCK on the synthetic payload "
+              "(• lines above) — expected for a guard, a surprise for an observer.")
+    else:
+        print("All shell hooks look healthy.")
 
 
-def _doctor_one(spec, shell_hooks) -> int:
+def _doctor_one(spec, shell_hooks) -> tuple[int, int]:
+    """Check one hook; returns ``(problems, block_directives)``.
+
+    ``block_directives`` counts hooks that exited with :data:`~agent.shell_hooks.BLOCK_EXIT_CODE`
+    on a blocking-capable event — a legitimate guard, reported separately so the summary neither
+    fails the hook nor calls it healthy.
+    """
     problems = 0
+    blocks = 0
     # 1. Script exists and is executable
     if shell_hooks.script_is_executable(spec.command):
         print("      ✓ script exists and is executable")
@@ -337,7 +355,20 @@ def _doctor_one(spec, shell_hooks) -> int:
             rc = result.get("returncode")
             elapsed = result.get("elapsed_seconds", 0)
             stdout = (result.get("stdout") or "").strip()
-            if not stdout:
+            stderr = (result.get("stderr") or "").strip()
+            # Same ruler as agent/shell_hooks.py::_evaluate_result: exit 2 means BLOCK, and only on a
+            # blocking-capable event; any other non-zero exit is the hook failing (a crash before its
+            # first print leaves stdout empty — the case that used to render as "ran clean").
+            if rc == shell_hooks.BLOCK_EXIT_CODE and spec.event in shell_hooks._BLOCKING_EVENTS:
+                blocks += 1
+                print(f"      • exited {rc} — this hook BLOCKS on the synthetic payload "
+                      f"({elapsed}s); expected only for a guard hook")
+            elif rc not in (0, None):
+                problems += 1
+                # One line per check: a traceback's newlines would break the indented layout.
+                tail = f" — stderr: {_truncate(' '.join(stderr.split()), 120)}" if stderr else ""
+                print(f"      ✗ exited {rc} on synthetic payload ({elapsed}s){tail}")
+            elif not stdout:
                 print(f"      ✓ ran clean with empty stdout "
                       f"(exit={rc}, {elapsed}s) — hook is observer-only")
             else:
@@ -349,7 +380,7 @@ def _doctor_one(spec, shell_hooks) -> int:
                     problems += 1
                     print(f"      ✗ stdout was not valid JSON (exit={rc}, "
                           f"{elapsed}s): {_truncate(stdout, 120)}")
-    return problems
+    return problems, blocks
 
 
 _ACTIONS = {
