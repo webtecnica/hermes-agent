@@ -183,3 +183,91 @@ def test_a_damaged_lock_record_stays_protected_with_no_skills_on_disk(tmp_path, 
     for command in (f"echo '{{}}' > {record}", f"find {home}/skills -name .usage.json -exec rm {{}} +"):
         assert "cannot be read" in (command_refusal(command, str(home)) or ""), command
     assert command_refusal(f"cat {record}", str(home)) is None
+
+
+@pytest.fixture
+def scans(monkeypatch):
+    """Counts full scans of the skills tree: one ``rglob`` per existing root, and these fixtures have
+    exactly one root (no config, so no ``create_dir``/``external_dirs``)."""
+    from pathlib import Path
+
+    calls = []
+    rglob = Path.rglob
+
+    def counted(self, *args, **kwargs):
+        calls.append(args)
+        return rglob(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rglob", counted)
+    return calls
+
+
+def test_repeated_terminal_calls_scan_the_skills_tree_once(locked_home, scans):
+    """#162144: with one lock, two terminal guards cost ONE scan — the second call only stats."""
+    from tools.skill_lock import command_refusal
+
+    target = locked_home / "skills/ops/locked-skill/SKILL.md"
+    assert command_refusal(f"echo x > {target}", str(locked_home))
+    assert len(scans) == 1
+    assert command_refusal("echo hi", str(locked_home)) is None
+    assert len(scans) == 1
+
+
+def test_repeated_file_guard_calls_scan_the_skills_tree_once(locked_home, scans):
+    """The write_file/patch guard shares that single scan and stays just as strict."""
+    from tools.skill_lock import path_refusal
+
+    target = locked_home / "skills/ops/locked-skill/SKILL.md"
+    assert path_refusal([str(target)])
+    assert len(scans) == 1
+    assert path_refusal([str(locked_home / "skills/ops/free-skill/SKILL.md")]) is None
+    assert len(scans) == 1
+
+
+def test_a_deleted_locked_skill_is_rechecked_on_disk(locked_home):
+    """The index is trusted only while the skill is there: with its SKILL.md gone the guard stops
+    refusing that path, exactly as a fresh walk would."""
+    from tools.skill_lock import path_refusal
+
+    target = locked_home / "skills/ops/locked-skill/SKILL.md"
+    assert path_refusal([str(target)])
+    target.unlink()
+    assert path_refusal([str(target)]) is None
+
+
+def test_a_skill_locked_after_the_index_was_built_is_honoured(locked_home):
+    """A lock added later is refused without waiting for another process, whether the skill was
+    already indexed or only appears on disk afterwards (the unknown name forces one rescan)."""
+    from tools import skill_usage
+    from tools.skill_lock import path_refusal
+
+    free = locked_home / "skills/ops/free-skill/SKILL.md"
+    assert path_refusal([str(free)]) is None  # the index is built here, with one lock
+    assert skill_usage.set_locked("free-skill", True)
+    assert "locked" in (path_refusal([str(free)]) or "")
+
+    late = locked_home / "skills/ops/late-skill"
+    late.mkdir()
+    (late / "SKILL.md").write_text("---\nname: late-skill\ndescription: x\n---\nbody\n")
+    assert skill_usage.set_locked("late-skill", True)
+    assert "locked" in (path_refusal([str(late / "SKILL.md")]) or "")
+
+
+def test_a_second_profile_does_not_reuse_the_first_profiles_index(locked_home, tmp_path, monkeypatch, scans):
+    """Two profiles in one process: the roots change, so the index is rebuilt instead of answering
+    for profile B with profile A's paths."""
+    from tools import skill_usage
+    from tools.skill_lock import path_refusal
+
+    first = locked_home / "skills/ops/locked-skill/SKILL.md"
+    assert path_refusal([str(first)])
+    assert len(scans) == 1
+
+    other = tmp_path / "other"
+    (other / "skills/ops/locked-skill").mkdir(parents=True)
+    (other / "skills/ops/locked-skill/SKILL.md").write_text("---\nname: locked-skill\ndescription: x\n---\nbody\n")
+    monkeypatch.setenv("HERMES_HOME", str(other))
+    assert skill_usage.set_locked("locked-skill", True)
+    assert "locked" in (path_refusal([str(other / "skills/ops/locked-skill/SKILL.md")]) or "")
+    assert path_refusal([str(first)]) is None
+    assert len(scans) == 2

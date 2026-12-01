@@ -53,12 +53,19 @@ def _skill_usage():
     return skill_usage
 
 
-def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
-    """``(name, realpath)`` of skills in the active profile from ONE walk of the skills dirs; *names*
-    limits the result to them (None = every skill). Locks are keyed by directory name, so no
-    frontmatter is read."""
+# The on-disk index of the LOCKED skills: one walk of the skills roots, kept per process and
+# revalidated before each use. The guards run on EVERY terminal/write_file/patch call, so a walk per
+# call cost ~100 ms at 1,500 skills (#162144) no matter how many locks there were. ``_skill_index``
+# is one immutable ``(roots, index)`` pair, so a reader never sees roots from one profile with
+# another profile's index.
+_skill_index: tuple[tuple[str, ...], dict[str, str]] | None = None
+
+
+def _walk_skill_dirs(names: set[str] | None) -> dict[str, str]:
+    """One walk of the skills roots: ``name -> realpath``, limited to *names* (None = every skill).
+    Locks are keyed by directory name, so no frontmatter is read."""
     if names is not None and not names:
-        return []
+        return {}
     from agent.skill_utils import get_all_skills_dirs, is_excluded_skill_path
     found: dict[str, str] = {}
     for base in get_all_skills_dirs():
@@ -71,7 +78,52 @@ def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
             if name in found or is_excluded_skill_path(skill_md, root=base):
                 continue
             found[name] = os.path.realpath(skill_md.parent)
-    return sorted(found.items())
+    return found
+
+
+def _roots_key() -> tuple[str, ...]:
+    """Identity of the roots an index was built from: a different profile must not reuse it."""
+    from agent.skill_utils import get_all_skills_dirs
+    return tuple(os.path.realpath(d) for d in get_all_skills_dirs())
+
+
+def _index_if_current(roots: tuple[str, ...], names: set[str]) -> dict[str, str] | None:
+    """The cached index when it can still answer for *names*: built from the same roots, holding
+    every locked name, and every one of those ``SKILL.md`` files still on disk. Otherwise None, and
+    the caller pays ONE walk — what every call paid before — never a silent "not locked"."""
+    cached = _skill_index
+    if cached is None or cached[0] != roots:
+        return None
+    index = cached[1]
+    for name in names:
+        root = index.get(name)
+        if root is None or not os.path.isfile(os.path.join(root, "SKILL.md")):
+            return None  # vanished, moved, or never there: one walk settles it
+    return index
+
+
+def _locked_skill_dirs(names: set[str]) -> list[tuple[str, str]]:
+    """``(name, realpath)`` of the locked skills, from the revalidated index (one ``stat`` per lock)
+    or from one walk when the index cannot vouch for them. A locked name that is nowhere on disk
+    resolves to nothing, exactly as a fresh walk would."""
+    global _skill_index
+    if not names:
+        return []
+    roots = _roots_key()
+    index = _index_if_current(roots, names)
+    if index is None:
+        index = _walk_skill_dirs(names)
+        _skill_index = (roots, index)
+    return sorted((name, index[name]) for name in names if name in index)
+
+
+def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
+    """``(name, realpath)`` of skills in the active profile; *names* limits the result to them
+    (None = every skill). ``None`` is the unknown-lock-set path used by the fail-closed guards, so it
+    deliberately never reads nor fills the index: a damaged record keeps judging the disk as it is."""
+    if names is None:
+        return sorted(_walk_skill_dirs(None).items())
+    return _locked_skill_dirs(names)
 
 
 def _guard_state() -> tuple[list[tuple[str, str]], str | None]:
