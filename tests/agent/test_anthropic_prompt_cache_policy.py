@@ -8,6 +8,7 @@ the native layout on OpenRouter) surfaces loudly.
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -1028,6 +1029,142 @@ class TestExplicitOverrides:
             model="anthropic/claude-sonnet-4.6",
         )
         assert (should, native) == (True, False)
+
+
+class TestClaudeOnResponsesTransport:
+    """Claude routed over ``codex_responses`` gets no cache_control at all (#162292).
+
+    The Responses request builder sends ``prompt_cache_key`` only — not an Anthropic
+    marker — so the route bills every turn as fully uncached input. The policy
+    verdict stays ``(False, False)`` by design (that transport has nowhere to put a
+    marker); what was missing was any signal, so the policy now warns once per
+    agent and keeps the verdict untouched.
+    """
+
+    CODEX_HOST = "https://chatgpt.com/backend-api/codex"
+
+    @staticmethod
+    def _cache_warnings(caplog) -> list:
+        # Narrow to this issue's line: the policy path may log unrelated warnings.
+        return [rec for rec in caplog.records if "#162292" in rec.getMessage()]
+
+    def test_claude_on_responses_keeps_verdict_and_warns(self, caplog):
+        agent = _make_agent(
+            provider="openai-codex",
+            base_url=self.CODEX_HOST,
+            api_mode="codex_responses",
+            model="claude-sonnet-4-6",
+        )
+
+        with caplog.at_level(logging.WARNING):
+            assert agent._anthropic_prompt_cache_policy() == (False, False)
+
+        warnings = self._cache_warnings(caplog)
+        assert len(warnings) == 1, "Claude on Responses must warn about the missing cache markers"
+        message = warnings[0].getMessage()
+        assert warnings[0].levelno == logging.WARNING
+        assert "claude-sonnet-4-6" in message
+        assert "openai-codex" in message
+        assert "chatgpt.com" in message
+        assert "cache_control" in message
+        assert "#162292" in message
+
+    def test_second_policy_call_on_same_agent_does_not_repeat_the_warning(self, caplog):
+        agent = _make_agent(
+            provider="openai-codex",
+            base_url=self.CODEX_HOST,
+            api_mode="codex_responses",
+            model="claude-opus-4.8",
+        )
+
+        with caplog.at_level(logging.WARNING):
+            assert agent._anthropic_prompt_cache_policy() == (False, False)
+            assert len(self._cache_warnings(caplog)) == 1
+            # Same agent, next turn (and an auxiliary call): no second line.
+            assert agent._anthropic_prompt_cache_policy() == (False, False)
+            assert agent._anthropic_prompt_cache_policy(
+                provider="openai-codex", base_url=self.CODEX_HOST,
+                api_mode="codex_responses", model="claude-opus-4.8",
+            ) == (False, False)
+
+        assert len(self._cache_warnings(caplog)) == 1
+
+    def test_non_claude_on_responses_does_not_warn(self, caplog):
+        agent = _make_agent(
+            provider="openai-codex",
+            base_url=self.CODEX_HOST,
+            api_mode="codex_responses",
+            model="gpt-5.4",
+        )
+
+        with caplog.at_level(logging.WARNING):
+            assert agent._anthropic_prompt_cache_policy() == (False, False)
+
+        assert self._cache_warnings(caplog) == []
+        # Nothing was latched on a route that never earned a warning.
+        assert not getattr(agent, "_cache_codex_warning_emitted", False)
+
+    @pytest.mark.parametrize(
+        "provider,base_url,api_mode,model,expected",
+        [
+            # Marker-capable OpenAI wire: OpenRouter Claude keeps the envelope layout.
+            ("openrouter", "https://openrouter.ai/api/v1", "chat_completions",
+             "anthropic/claude-sonnet-4.6", (True, False)),
+            # Marker-capable Anthropic wire: third-party gateway keeps the native layout.
+            ("custom", "https://api.minimax.io/anthropic", "anthropic_messages",
+             "claude-sonnet-4-6", (True, True)),
+        ],
+    )
+    def test_claude_on_marker_capable_transports_does_not_warn(
+        self, caplog, provider, base_url, api_mode, model, expected
+    ):
+        agent = _make_agent(
+            provider=provider, base_url=base_url, api_mode=api_mode, model=model,
+        )
+
+        with caplog.at_level(logging.WARNING):
+            assert agent._anthropic_prompt_cache_policy() == expected
+
+        assert self._cache_warnings(caplog) == []
+
+    def test_operator_cache_disable_suppresses_warning_and_keeps_verdict(self, caplog):
+        agent = _make_agent(
+            provider="openai-codex",
+            base_url=self.CODEX_HOST,
+            api_mode="codex_responses",
+            model="claude-sonnet-4-6",
+        )
+        agent._cache_disabled = True
+
+        with caplog.at_level(logging.WARNING):
+            assert agent._anthropic_prompt_cache_policy() == (False, False)
+
+        assert self._cache_warnings(caplog) == []
+
+    def test_slotted_agent_without_dict_does_not_raise_and_warns(self, caplog):
+        """The once-per-session latch must not break agents that cannot take attributes."""
+        # Called at module level: a slotted stub has no AIAgent method to forward to.
+        from agent.agent_runtime_helpers import anthropic_prompt_cache_policy
+
+        class _SlottedAgent:
+            __slots__ = ("_custom_providers", "api_mode", "base_url", "model", "provider")
+
+        agent = _SlottedAgent()
+        agent.provider = "openai-codex"
+        agent.base_url = self.CODEX_HOST
+        agent.api_mode = "codex_responses"
+        agent.model = "claude-sonnet-4-6"
+        agent._custom_providers = []
+        assert not hasattr(agent, "__dict__")
+        assert not hasattr(agent, "_cache_codex_warning_emitted")
+
+        with caplog.at_level(logging.WARNING):
+            assert anthropic_prompt_cache_policy(agent) == (False, False)
+            # No latch available: the warning repeats, but it is never swallowed.
+            assert anthropic_prompt_cache_policy(agent) == (False, False)
+
+        assert len(self._cache_warnings(caplog)) == 2
+        assert not hasattr(agent, "_cache_codex_warning_emitted")
 
 
 # ─────────────────────────────────────────────────────────────────────

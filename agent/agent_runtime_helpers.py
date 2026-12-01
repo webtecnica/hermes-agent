@@ -1286,6 +1286,31 @@ def _route_may_be_custom(agent, eff_provider: str, provider_lower: str, eff_base
         return provider_lower.startswith("custom:")
 
 
+def _warn_claude_responses_without_cache_markers(agent, *, model: str, provider: str, base_url: str) -> None:
+    """Warn once per agent that a Claude model on the Responses transport carries no cache_control.
+
+    ``codex_responses`` requests are assembled in ``agent.codex_responses_adapter`` and ship only a
+    ``prompt_cache_key``; that key is a routing hint, not an Anthropic cache marker, so the provider
+    bills the whole prompt as uncached input on every turn (#162292). The policy verdict stays
+    ``(False, False)`` — the transport has nowhere to put the marker — so this warning only names the
+    billing outcome the silent fall-through used to hide. The latch lives on the agent itself, so the
+    line is emitted once per session rather than once per turn or auxiliary call.
+    """
+    if getattr(agent, "_cache_codex_warning_emitted", False):
+        return
+    try:
+        agent._cache_codex_warning_emitted = True
+    except AttributeError:
+        # Slotted/stub agents cannot carry the latch; still say it once rather than lose the warning.
+        pass
+    logger.warning(
+        "Claude model %r on provider %r (%s) is served over the Responses transport, which sends no "
+        "cache_control markers; every request bills as fully uncached input. Prompt caching stays off "
+        "on this route (#162292).",
+        model, provider or "<unknown>", base_url_hostname(base_url) or "<unknown>",
+    )
+
+
 def anthropic_prompt_cache_policy(
     agent, *, provider: Optional[str] = None, base_url: Optional[str] = None,
     api_mode: Optional[str] = None, model: Optional[str] = None,
@@ -1315,6 +1340,14 @@ def anthropic_prompt_cache_policy(
     model_lower = eff_model.lower()
     provider_lower = eff_provider.lower()
     is_claude = "claude" in model_lower
+    # A Claude model on the Responses transport gets no cache_control at all: the request builder
+    # only ever sets ``prompt_cache_key``. Nothing in this policy can fix that (the transport has no
+    # marker slot), so the verdict below stays (False, False) by design — but the silent fall-through
+    # meant the route billed every turn as fully uncached input with no signal (#162292).
+    if is_claude and eff_api_mode == "codex_responses" and not getattr(agent, "_cache_disabled", False):
+        _warn_claude_responses_without_cache_markers(
+            agent, model=eff_model, provider=eff_provider, base_url=eff_base_url,
+        )
     # Kimi/Moonshot via OpenRouter takes Claude's envelope cache_control; without it moonshotai/kimi-k2.6
     # served ~1% hits on 64K prompts (1% → 67% → 84% → 97% with it, #25970). The family matcher covers
     # bare k1./k2./k25 slugs.
