@@ -73,7 +73,7 @@ class HeartbeatState:
 
     prompt: str
     interval_seconds: int
-    status: str = "active"          # active | paused | cleared
+    status: str = "active"          # active | paused | cleared | orphaned (no routing entry)
     created_at: float = 0.0
     last_fired_at: float = 0.0
     fire_count: int = 0
@@ -184,6 +184,11 @@ class HeartbeatManager:
         if s.status == "active":
             next_in = max(0, int((s.last_fired_at or s.created_at) + s.interval_seconds - time.time()))
             return f"♥ Heartbeat (every {every}, next in ~{next_in}s{fired}): {s.prompt}"
+        if s.status == "orphaned":
+            # The row survived its routing entry: it can never fire again from here, so the card
+            # must not advertise a next tick or a plain "active" heartbeat.
+            return ("⚠ Heartbeat (orphaned — no routing entry; set it again on the session's live "
+                    f"lane or clear it): {s.prompt}")
         icon = "⏸ " if s.status == "paused" else ""
         return f"{icon}Heartbeat ({s.status}, every {every}{fired}): {s.prompt}"
 

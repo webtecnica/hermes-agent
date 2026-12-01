@@ -6,6 +6,8 @@ from pathlib import Path
 
 logger = logging.getLogger("gateway.run")
 
+_HEARTBEAT_META_PREFIX = "heartbeat:"
+
 
 def _watched_homes(runner, default_home) -> list:
     """Every home the sweep's ``_profile_scope_for_source`` can resolve an origin to: the gateway home
@@ -17,6 +19,49 @@ def _watched_homes(runner, default_home) -> list:
     if getattr(getattr(runner, "config", None), "multiplex_profiles", False):
         homes += [home for _name, home in _multiplex_profile_homes(runner.config)]
     return list(dict.fromkeys(Path(home) for home in homes))
+
+
+def _mark_orphaned_heartbeats(routed_ids: set, homes: list) -> None:
+    """Persistently flag ACTIVE heartbeats whose session has no routing row.
+
+    The routing index is the only source of a restorable route; inventing one would resurrect a
+    session the user already reset. Every served profile is read BEFORE the first write, so an
+    unreadable store can never turn into a false "this row does not exist": the sweep raises and the
+    caller retries on the next poll with every row still untouched.
+    """
+    from gateway.run_idle_gates import _profile_session_db_probe
+    from hermes_cli.heartbeat import HeartbeatState
+
+    pending = []
+    for profile_home in homes:
+        db = _profile_session_db_probe(profile_home)
+        if db is None:
+            continue  # unreadable store: not proof of absence
+        for row in db.state_meta.list_prefix(_HEARTBEAT_META_PREFIX):
+            session_id = row.key[len(_HEARTBEAT_META_PREFIX):]
+            if not session_id or session_id in routed_ids:
+                continue
+            try:
+                state = HeartbeatState.from_json(row.value)
+            except Exception:
+                continue  # unknown payload: only an explicitly active row may be marked
+            if state.status != "active":
+                continue
+            state.status = "orphaned"
+            pending.append((db, row.key, row.value, session_id, state))
+    warned = set()
+    for db, key, expected, session_id, state in pending:
+        try:
+            # Compare-and-set on the row that was read: a /heartbeat resume or clear landing during
+            # the scan wins instead of being overwritten by a stale "this row is orphaned" verdict.
+            if not db.state_meta.replace(key, expected, state.to_json()):
+                continue
+        except Exception:
+            logger.debug("heartbeat orphan write for %s failed", session_id, exc_info=True)
+            continue
+        if session_id not in warned:
+            warned.add(session_id)
+            logger.warning("heartbeat for session %s has no routing entry; marked orphaned", session_id)
 
 
 async def restore_heartbeat_watches(runner) -> None:
@@ -40,15 +85,17 @@ async def restore_heartbeat_watches(runner) -> None:
         home = getattr(store, "_routing_home", None) or get_hermes_home()
         # Cheap gate: with no heartbeat persisted in any served profile there is nothing to
         # restore — skip the per-origin profile-scope re-parse over every routed session.
-        if not any(profile_has_active_heartbeat(h) for h in _watched_homes(runner, home)):
+        homes = _watched_homes(runner, home)
+        if not any(profile_has_active_heartbeat(h) for h in homes):
             return restored
         with _profile_runtime_scope(home):
             # Enter each profile's scope once per scan, not once per routed session: a scope entry
             # hydrates the secret scope and terminal policy, so N sessions cost N parses otherwise.
             # Sources are read through _restored_source so the persisted receiving bot is re-pinned
             # before the scope key is derived; the same source object is what gets registered.
+            entries = store.list_sessions()
             by_scope: dict = {}
-            for entry in store.list_sessions():
+            for entry in entries:
                 if entry.origin is None or not entry.session_id or entry.suspended:
                     continue
                 try:
@@ -67,6 +114,15 @@ async def restore_heartbeat_watches(runner) -> None:
                                 logger.debug("heartbeat restore for %s failed", entry.session_key, exc_info=True)
                 except Exception:
                     logger.debug("heartbeat restore scope for %s failed", group[0][0].session_key, exc_info=True)
+        # A heartbeat row can outlive its routing row (the session was reset or the DM moved to a
+        # detached lane). The routing index can never surface it again, so mark it orphaned instead
+        # of leaving an "active" card that never fires. A failed index read above already tripped
+        # this scan; inside the sweep a failed read leaves every row untouched for the next poll.
+        routed_ids = {entry.session_id for entry in entries if entry.session_id}
+        try:
+            _mark_orphaned_heartbeats(routed_ids, homes)
+        except Exception:
+            logger.debug("heartbeat orphan scan failed; retrying on next poll", exc_info=True)
         return restored
 
     try:

@@ -1,5 +1,7 @@
 """Restart recovery uses current routing and never borrows another profile's heartbeat."""
 import asyncio
+import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,7 +12,12 @@ from gateway.config import GatewayConfig, Platform
 from gateway.run import GatewayRunner, _profile_runtime_scope
 from gateway.session import SessionStore, SessionSource
 from hermes_cli import goals
-from hermes_cli.heartbeat import HeartbeatManager, HeartbeatState
+from hermes_cli.heartbeat import (
+    HeartbeatManager,
+    HeartbeatState,
+    load_heartbeat,
+    save_heartbeat,
+)
 from persistence_assembly import open_persistence, profile_scope
 
 
@@ -226,3 +233,193 @@ async def test_restore_enters_each_profile_scope_once_per_scan(tmp_path, monkeyp
             runner.session_store.close_all_db_handles()
         for db in dbs.values():
             db.close()
+
+
+# ──────────────────────────────────────────────────────────────────────
+# orphaned heartbeats: a saved row whose session has no routing entry
+# ──────────────────────────────────────────────────────────────────────
+
+_ORPHAN_ID = 'agent:main:detached:orphan'
+
+
+def _open_home(tmp_path, monkeypatch):
+    home = tmp_path / '.hermes'
+    home.mkdir()
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    db = open_persistence(profile_scope(home=home))
+    monkeypatch.setattr(goals, '_DB_CACHE', {str(home): db})
+    return home, db
+
+
+def _restore_runner(store, config):
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = config
+    runner.session_store = store
+    runner._heartbeat_watch = {}
+    runner._start_heartbeat_poller = lambda: None
+    runner._profile_name_for_source = lambda source, adapter_profile=None: source.profile
+    runner._delivery_adapter_for = lambda source: object()
+    runner._run_in_executor_with_context = asyncio.to_thread
+    return runner
+
+
+def _orphan_warnings(caplog, session_id):
+    return [record for record in caplog.records
+            if record.name == 'gateway.run' and session_id in record.getMessage()
+            and 'marked orphaned' in record.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_restore_marks_active_heartbeat_without_routing_entry_orphaned(tmp_path, monkeypatch, caplog):
+    """The routing index is the only restore source: a heartbeat row with no routed session is
+    marked ``orphaned`` (once) while a routed session's heartbeat still becomes a live watch."""
+    from gateway.run_heartbeat_restore import restore_heartbeat_watches
+
+    home, db = _open_home(tmp_path, monkeypatch)
+    config = GatewayConfig()
+    store = SessionStore(home / 'sessions', config)
+    try:
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id='chat',
+                               thread_id='11', profile=None, scope_id='workspace')
+        with _profile_runtime_scope(home):
+            entry = store.get_or_create_session(source)
+            HeartbeatManager(entry.session_id).set('routed heartbeat', 3600)
+            HeartbeatManager(_ORPHAN_ID).set('lost heartbeat', 86400)
+        store.close_all_db_handles()
+        runner = _restore_runner(store, config)
+        assert runner._heartbeat_watch == {}
+        with caplog.at_level(logging.WARNING, logger='gateway.run'):
+            await restore_heartbeat_watches(runner)
+        assert runner._heartbeat_watch == {entry.session_key: (entry.origin, entry.session_id)}
+        orphan = load_heartbeat(_ORPHAN_ID)
+        assert orphan.status == 'orphaned'
+        assert orphan.prompt == 'lost heartbeat'
+        assert orphan.interval_seconds == 86400
+        assert orphan.created_at > 0
+        assert HeartbeatManager(entry.session_id).state.status == 'active'
+        warnings = _orphan_warnings(caplog, _ORPHAN_ID)
+        assert len(warnings) == 1
+    finally:
+        store.close_all_db_handles()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_repeated_restore_does_not_rewarn_or_rewrite_the_orphan(tmp_path, monkeypatch, caplog):
+    from gateway.run_heartbeat_restore import restore_heartbeat_watches
+
+    home, db = _open_home(tmp_path, monkeypatch)
+    config = GatewayConfig()
+    store = SessionStore(home / 'sessions', config)
+    try:
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id='chat',
+                               thread_id='11', profile=None, scope_id='workspace')
+        with _profile_runtime_scope(home):
+            entry = store.get_or_create_session(source)
+            HeartbeatManager(entry.session_id).set('keeps the gate open', 3600)
+            HeartbeatManager(_ORPHAN_ID).set('lost heartbeat', 86400)
+        store.close_all_db_handles()
+        runner = _restore_runner(store, config)
+        with caplog.at_level(logging.WARNING, logger='gateway.run'):
+            await restore_heartbeat_watches(runner)
+        first = load_heartbeat(_ORPHAN_ID)
+        assert first.status == 'orphaned'
+        assert len(_orphan_warnings(caplog, _ORPHAN_ID)) == 1
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger='gateway.run'):
+            await restore_heartbeat_watches(runner)
+        second = load_heartbeat(_ORPHAN_ID)
+        assert second.to_json() == first.to_json()
+        assert _orphan_warnings(caplog, _ORPHAN_ID) == []
+    finally:
+        store.close_all_db_handles()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_restore_leaves_paused_and_cleared_heartbeats_alone(tmp_path, monkeypatch, caplog):
+    from gateway.run_heartbeat_restore import restore_heartbeat_watches
+
+    home, db = _open_home(tmp_path, monkeypatch)
+    config = GatewayConfig()
+    store = SessionStore(home / 'sessions', config)
+    paused = HeartbeatState(prompt='paused one', interval_seconds=60, status='paused')
+    cleared = HeartbeatState(prompt='cleared one', interval_seconds=60, status='cleared')
+    try:
+        save_heartbeat('detached-paused', paused)
+        save_heartbeat('detached-cleared', cleared)
+        save_heartbeat(_ORPHAN_ID, HeartbeatState(prompt='lost', interval_seconds=86400, status='active'))
+        runner = _restore_runner(store, config)
+        with caplog.at_level(logging.WARNING, logger='gateway.run'):
+            await restore_heartbeat_watches(runner)
+        assert runner._heartbeat_watch == {}
+        assert HeartbeatState.from_json(db.state_meta.get('heartbeat:detached-paused')).to_json() == paused.to_json()
+        assert HeartbeatState.from_json(db.state_meta.get('heartbeat:detached-cleared')).to_json() == cleared.to_json()
+        assert load_heartbeat(_ORPHAN_ID).status == 'orphaned'
+        assert _orphan_warnings(caplog, 'detached-paused') == []
+        assert _orphan_warnings(caplog, 'detached-cleared') == []
+    finally:
+        store.close_all_db_handles()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_restore_never_marks_an_orphan_when_a_read_fails(tmp_path, monkeypatch, caplog):
+    """ "Could not read" is not "does not exist": a cold routing index and a cold state_meta both
+    leave the still-active row untouched for the next poll."""
+    from gateway.run_heartbeat_restore import restore_heartbeat_watches
+
+    home, db = _open_home(tmp_path, monkeypatch)
+    config = GatewayConfig()
+    store = SessionStore(home / 'sessions', config)
+    try:
+        save_heartbeat(_ORPHAN_ID, HeartbeatState(prompt='lost', interval_seconds=86400, status='active'))
+        runner = _restore_runner(store, config)
+        with monkeypatch.context() as patch:
+            patch.setattr(store, 'list_sessions',
+                          lambda: (_ for _ in ()).throw(OSError('cold index')))
+            with caplog.at_level(logging.WARNING, logger='gateway.run'):
+                await restore_heartbeat_watches(runner)
+        assert runner._heartbeat_watch == {}
+        assert load_heartbeat(_ORPHAN_ID).status == 'active'
+        assert _orphan_warnings(caplog, _ORPHAN_ID) == []
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, 'list_sessions', list)
+            patch.setattr(db.state_meta, 'list_prefix',
+                          lambda prefix: (_ for _ in ()).throw(OSError('cold state_meta')))
+            with caplog.at_level(logging.WARNING, logger='gateway.run'):
+                await restore_heartbeat_watches(runner)
+        assert runner._heartbeat_watch == {}
+        assert load_heartbeat(_ORPHAN_ID).status == 'active'
+        assert _orphan_warnings(caplog, _ORPHAN_ID) == []
+    finally:
+        store.close_all_db_handles()
+        db.close()
+
+
+def test_orphaned_status_line_says_so_and_shows_no_next_tick(tmp_path, monkeypatch):
+    from hermes_cli.heartbeat import HeartbeatManager, save_heartbeat
+
+    _home, db = _open_home(tmp_path, monkeypatch)
+    try:
+        save_heartbeat(_ORPHAN_ID, HeartbeatState(prompt='lost heartbeat', interval_seconds=86400,
+                                                  status='orphaned'))
+        manager = HeartbeatManager(_ORPHAN_ID)
+        line = manager.status_line()
+        assert 'orphaned' in line
+        assert 'no routing entry' in line
+        assert 'next in' not in line
+        assert 'lost heartbeat' in line
+        assert manager.is_active() is False
+        assert manager.has_heartbeat() is False
+    finally:
+        db.close()
+
+
+def test_orphaned_heartbeat_is_never_due():
+    now = time.time()
+    state = HeartbeatState(prompt='lost', interval_seconds=60,
+                           created_at=now - 7200, status='orphaned')
+    assert state.is_due(now) is False
