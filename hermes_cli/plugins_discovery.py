@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from hermes_constants import get_hermes_home
-from hermes_cli.config import cfg_get
+from hermes_cli.config import cfg_get, get_config_path
 from hermes_cli.plugin_capabilities import VALID_CAPABILITY_IDS
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
 from hermes_cli.plugins_manifest import (
@@ -103,25 +103,88 @@ def _classify_entrypoint_value_kind(value: str) -> str:
         return "standalone"
 
 
+# Read failures seen by the sweep in flight (#162096). Discovery stays best-effort: an unreadable
+# config.yaml or plugin directory never aborts the other plugins. But it must not look like "nothing is
+# configured" either — an unreadable config reads as ``plugins.enabled`` missing, so an enabled sign-in
+# plugin becomes a placeholder and the dashboard auth gate concludes the operator configured no
+# provider. The sweep's manager installs a sink; outside a sweep (probes, CLI helpers) this is None and
+# failures stay logging-only. A contextvar, not a global: concurrent sweeps for different homes must
+# not collect each other's paths.
+_read_failure_sink: contextvars.ContextVar[Optional[list[dict]]] = contextvars.ContextVar(
+    "hermes_plugin_discovery_read_failures", default=None)
+
+
+def start_discovery_read_capture(sink: list[dict]):
+    """Record config/plugin-tree read failures into *sink* until :func:`stop_discovery_read_capture`."""
+    return _read_failure_sink.set(sink)
+
+
+def stop_discovery_read_capture(token) -> None:
+    _read_failure_sink.reset(token)
+
+
+def _record_discovery_read_failure(path: Any, exc: BaseException) -> None:
+    """Append ``{"path", "error"}`` to the sweep's sink when one is active; never raises."""
+    sink = _read_failure_sink.get()
+    if sink is None:
+        return
+    entry = {"path": str(path), "error": str(exc).strip() or type(exc).__name__}
+    if entry not in sink:
+        sink.append(entry)
+
+
+def _config_path_label() -> str:
+    try:
+        return str(get_config_path())
+    except Exception:
+        return "config.yaml (path unresolved)"
+
+
+def _config_read_error(config: Any) -> Optional[BaseException]:
+    """The read error a fail-open config load carries (``FailedConfigRead``), else None. A missing or
+    malformed key is a legitimate configuration verdict, not a read failure."""
+    return getattr(config, "read_error", None)
+
+
 def _get_disabled_plugins() -> set:
-    """Read ``plugins.disabled`` — a deny-list that wins over ``plugins.enabled``."""
+    """Read ``plugins.disabled`` — a deny-list that wins over ``plugins.enabled``.
+
+    A config that could not be read records the failure for the sweep and still returns the documented
+    empty set: discovery keeps going, the gate learns why it must not call this "nothing configured".
+    """
     try:
         from hermes_cli.config import load_config
-        disabled = cfg_get(load_config(), "plugins", "disabled", default=[])
+        config = load_config()
+        error = _config_read_error(config)
+        if error is not None:
+            _record_discovery_read_failure(_config_path_label(), error)
+            return set()
+        disabled = cfg_get(config, "plugins", "disabled", default=[])
         return set(disabled) if isinstance(disabled, list) else set()
-    except Exception:
+    except Exception as exc:
+        _record_discovery_read_failure(_config_path_label(), exc)
         return set()
 
 
 def _get_enabled_plugins() -> Optional[set]:
     """Read the ``plugins.enabled`` allow-list (plugins are opt-in). ``None`` = key missing/malformed ("nothing
     enabled yet"; the first ``migrate_config`` run grandfathers installed user plugins); ``set()`` = explicitly
-    empty; else the allow-list."""
+    empty; else the allow-list.
+
+    An unreadable config also returns ``None`` — the documented "not known" — but records the read failure
+    first (#162096): the caller of the gate must be able to tell "nothing enabled" from "could not read".
+    """
     try:
         from hermes_cli.config import load_config
-        enabled = cfg_get(load_config(), "plugins", "enabled")
+        config = load_config()
+        error = _config_read_error(config)
+        if error is not None:
+            _record_discovery_read_failure(_config_path_label(), error)
+            return None
+        enabled = cfg_get(config, "plugins", "enabled")
         return set(enabled) if isinstance(enabled, list) else None
-    except Exception:
+    except Exception as exc:
+        _record_discovery_read_failure(_config_path_label(), exc)
         return None
 
 
@@ -149,6 +212,9 @@ def scan_directory(
         children = sorted(path.iterdir())
     except OSError as exc:
         logger.warning("Skipping unreadable plugin directory %s: %s", path, exc)
+        # Best-effort for this sweep, never silent: the gate must not read a dropped directory as a
+        # plugin the operator chose not to have (#162096).
+        _record_discovery_read_failure(path, exc)
         return manifests
     for child in children:
         if is_skipped_plugin_dir(child.name):
@@ -166,6 +232,7 @@ def scan_directory(
             # stat() raises (not "False") on an unsearchable directory — Windows ACLs (WinError 5) or a
             # mode-000 dir; one such plugin must not abort discovery for every other plugin (#111804).
             logger.warning("Skipping unreadable plugin directory %s: %s", child, exc)
+            _record_discovery_read_failure(child, exc)
             continue
         if manifest_file is not None:
             manifest = parse_manifest_file(manifest_file, child, source, prefix)

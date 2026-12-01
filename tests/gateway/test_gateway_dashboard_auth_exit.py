@@ -87,6 +87,32 @@ def test_run_gateway_exits_78_and_prints_why_when_the_dashboard_gate_refuses(
     assert code == 78, "a permanent config refusal must exit EX_CONFIG, not 1"
     assert "no auth providers are registered" in err
     assert "dashboard.public_url" in err
+    assert "could not be read during plugin discovery" not in err, (
+        "a clean discovery is the configuration's verdict: no read-failure gap may appear")
+
+
+def test_an_unreadable_config_keeps_the_restartable_exit_and_names_the_cause(
+        monkeypatch, capsys, gated_without_provider):
+    from hermes_cli.config import load_config
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    _write_plugin(home, "signin", "def register(ctx):\n    pass\n")
+    with (home / "config.yaml").open("a", encoding="utf-8") as config:
+        config.write("plugins:\n  enabled: [signin]\n")
+    # The file breaks between the read that decided the gate and discovery: the last good copy still
+    # serves dashboard.public_url, but discovery must not read its failed fallback as "nothing enabled".
+    load_config()
+    (home / "config.yaml").write_text("plugins: [unclosed\n", encoding="utf-8")
+    discover_plugins(force=True)
+
+    code, err = _run_gateway_through_the_listener(monkeypatch, capsys)
+
+    assert code == 1, "a config read failure may clear on the next start; parking on 78 is the bug"
+    assert "no auth providers are registered" in err
+    assert "could not be read during plugin discovery" in err
+    assert "config.yaml" in err
 
 
 def test_a_failed_plugin_load_keeps_the_restartable_exit(monkeypatch, capsys, gated_without_provider):

@@ -981,19 +981,29 @@ def _no_auth_provider_message(host: str) -> str:
 
 def _sign_in_plugin_load_gaps() -> list[str]:
     """Why a sign-in provider may be missing for a reason a restart can clear: each failed load of a plugin
-    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), or
-    plugin loading not finished in this process. Empty when the registry is the configuration's verdict."""
+    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), each
+    config/plugin-tree read discovery could not complete (#162096), or plugin loading not finished in this
+    process. Empty when the registry is the configuration's verdict."""
     from agent.redact import redact_sensitive_text
-    from hermes_cli.plugins import failed_plugin_loads_nowait
+    from hermes_cli.plugins import failed_plugin_loads_nowait, plugin_discovery_read_failures_nowait
     from hermes_cli.plugins_manifest import manifest_key
 
     failed = failed_plugin_loads_nowait()
     if failed is None:
         return ["plugin loading has not finished in this process"]
-    return [redact_sensitive_text(f"{p.manifest.name} failed to load: {p.error or '(no error message)'}",
+    # Same "unknown" contract, and distinct from an empty list: an unreadable config.yaml makes every
+    # plugin read as "not enabled", so a clean-looking empty registry must not be the gate's verdict.
+    read_failures = plugin_discovery_read_failures_nowait()
+    if read_failures is None:
+        return ["plugin loading has not finished in this process"]
+    gaps = [redact_sensitive_text(f"{p.manifest.name} failed to load: {p.error or '(no error message)'}",
                                   force=True, redact_url_credentials=True)
             for p in failed
             if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
+    gaps.extend(redact_sensitive_text(f"{failure['path']} could not be read during plugin discovery: "
+                                     f"{failure['error']}", force=True, redact_url_credentials=True)
+                for failure in read_failures)
+    return gaps
 
 
 def _configure_auth_gate(

@@ -45,7 +45,7 @@ from hermes_cli.plugins_manifest import (
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
     discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, plugin_tree_signature,
-    resolve_manifest_winners, scan_directory,
+    resolve_manifest_winners, scan_directory, start_discovery_read_capture, stop_discovery_read_capture,
 )
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
@@ -288,6 +288,10 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._saw_home = os.path.isdir(self.home_path)
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
+        # Read failures of the last sweep (#162096): ``{"path", "error"}`` for a config.yaml or plugin
+        # directory discovery could not read. The sweep stays best-effort; this is what lets the
+        # dashboard auth gate name the cause instead of parking on "nothing configured".
+        self._discovery_read_failures: list[dict] = []
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self.tree_signature: Optional[tuple] = None
@@ -466,6 +470,12 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         with _plugin_home_scope(self.owner_home):
             return self.tree_signature != plugin_tree_signature()
 
+    def discovery_read_failures(self) -> list[dict]:
+        """``{"path", "error"}`` for every config/plugin-tree read the last sweep could not complete.
+        Empty is a verdict (everything was readable), not "not measured": a caller that does not know
+        whether a sweep finished must use :func:`plugin_discovery_read_failures_nowait`."""
+        return [dict(failure) for failure in self._discovery_read_failures]
+
     def discover_and_load(self, force: bool = False) -> None:
         """Scan all plugin sources and load each plugin found; ``force`` unloads first so config
         changes / new bundled backends become visible in long-lived sessions."""
@@ -498,6 +508,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # reset on failure so a failed scan is NOT cached as "discovered with an empty registry"
             # — callers swallow the exception and would be stranded on the early return above.
             self._discovered = True
+            self._discovery_read_failures = []
+            read_capture = start_discovery_read_capture(self._discovery_read_failures)
             try:
                 self._discover_and_load_inner()
                 # Now that plugins have had their chance to re-register, dispose the ones whose plugin did
@@ -522,6 +534,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except BaseException:
                 self._discovered = False
                 raise
+            finally:
+                stop_discovery_read_capture(read_capture)
         # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
         self._notify_plugin_loaded(loaded_before)
 
@@ -1220,6 +1234,16 @@ def failed_plugin_loads_nowait() -> Optional[list[LoadedPlugin]]:
     failed: list[LoadedPlugin] = []
     loaded = _loaded_registry_nowait(lambda manager: failed.extend(manager.failed_loads()) or True)
     return failed if loaded else None
+
+
+def plugin_discovery_read_failures_nowait() -> Optional[list[dict]]:
+    """``PluginManager.discovery_read_failures()`` once this home's plugins are loaded; None while that is
+    unknown (no sweep finished, the last one raised, or another thread's sweep holds the discovery lock) —
+    same contract as :func:`failed_plugin_loads_nowait`. Safe on an event loop."""
+    failures: list[dict] = []
+    loaded = _loaded_registry_nowait(
+        lambda manager: failures.extend(manager.discovery_read_failures()) or True)
+    return failures if loaded else None
 
 
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:
