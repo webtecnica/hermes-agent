@@ -209,7 +209,7 @@ test.describe('correction session switch', () => {
     fixture = null
   })
 
-  test('keeps a live correction in place and does not duplicate its original prompt after switching sessions', async ({}, testInfo: TestInfo) => {
+  test('keeps a live correction in place and does not duplicate its original prompt after switching sessions', async (_fixtures, testInfo: TestInfo) => {
     const { page } = fixture!
 
     // A blank draft does not exercise session hydration. Seed a real second
@@ -267,7 +267,7 @@ test.describe('correction session switch', () => {
       .toEqual([ORIGINAL_PROMPT, CORRECTION, CORRECTED_REPLY])
   })
 
-  test('keeps an inference-time correction visible through a warm session switch', async ({}, testInfo: TestInfo) => {
+  test('keeps an inference-time correction visible through a warm session switch', async (_fixtures, testInfo: TestInfo) => {
     const { mock, page } = fixture!
 
     await send(page, OTHER_SESSION_PROMPT)

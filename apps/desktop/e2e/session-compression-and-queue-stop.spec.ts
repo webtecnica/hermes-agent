@@ -124,7 +124,7 @@ auxiliary:
     await fixture?.cleanup()
   })
 
-  test('queues an Enter-submitted draft instead of steering while compaction is active', async ({}, testInfo) => {
+  test('queues an Enter-submitted draft instead of steering while compaction is active', async (_fixtures, testInfo) => {
     const { page } = fixture
     const queued = 'E2E_QUEUED_DURING_COMPACTION'
 

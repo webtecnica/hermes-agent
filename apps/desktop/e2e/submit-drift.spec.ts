@@ -20,7 +20,7 @@ test.afterAll(async () => {
   fixture = null
 })
 
-test('submits while same-chat search tokens churn during new-session creation', async ({}, testInfo) => {
+test('submits while same-chat search tokens churn during new-session creation', async (_fixtures, testInfo) => {
   const { page, mock } = fixture!
   const composer = page.locator('[contenteditable="true"]').first()
 

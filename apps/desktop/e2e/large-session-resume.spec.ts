@@ -206,7 +206,7 @@ test.describe('large session resume', () => {
     fixture = null
   })
 
-  test('cold resume of an unchanged session has one user row and bounded transcript paints', async ({}, testInfo) => {
+  test('cold resume of an unchanged session has one user row and bounded transcript paints', async (_fixtures, testInfo) => {
     fixture = await setupSeededDesktop()
     await waitForAppReady(fixture, 120_000)
 
@@ -215,7 +215,7 @@ test.describe('large session resume', () => {
   })
 
   for (const resumeKind of ['fast', 'cold'] as const) {
-    test(`${resumeKind} resume keeps background inference attached without duplicate messages`, async ({}, testInfo) => {
+    test(`${resumeKind} resume keeps background inference attached without duplicate messages`, async (_fixtures, testInfo) => {
       fixture = await setupSeededDesktop({ holdFirstStreamForPrompt: BACKGROUND_PROMPT })
       await waitForAppReady(fixture, 120_000)
 

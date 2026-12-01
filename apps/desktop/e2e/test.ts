@@ -122,9 +122,9 @@ export async function collectErrorBanners(page: Page | null): Promise<string[]> 
 // Extended test fixture: wraps the default page with the error guard.
 export const test = base.extend({
   // Override the page fixture to auto-install the guard.
-  page: async ({ page }, use) => {
+  page: async ({ page }, provide) => {
     installErrorBannerGuard(page)
-    await use(page)
+    await provide(page)
   }
 })
 
@@ -137,7 +137,7 @@ export const test = base.extend({
 // Uses `activePage` (set by installErrorBannerGuard) instead of the
 // default `page` fixture — Electron tests create their own page via
 // app.firstWindow(), so the default `page` fixture is undefined.
-base.afterEach(async ({}, testInfo) => {
+base.afterEach(async (_fixtures, testInfo) => {
   const wasAllowed = errorBannersAllowed
   // Reset for the next test.
   errorBannersAllowed = false

@@ -30,6 +30,8 @@
  * Prerequisite: `pnpm run build` must have been run so dist/ exists.
  */
 
+import type { Page } from '@playwright/test'
+
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 import { startMockServer } from '../../../tests-js/scripts/mock-server'
 
@@ -167,7 +169,7 @@ test.afterAll(async () => {
  *   after the initial paint, catching key-based reconciles that don't
  *   add/remove nodes.
  */
-async function installRenderCounter(page: import('@playwright/test').Page, transcriptText?: string): Promise<void> {
+async function installRenderCounter(page: Page, transcriptText?: string): Promise<void> {
   await page.evaluate(
     ([visibleSelector, allSelector, expected]: [string, string, string | undefined]) => {
       const surfaces = [...document.querySelectorAll(expected ? allSelector : visibleSelector)]
@@ -288,11 +290,7 @@ async function installRenderCounter(page: import('@playwright/test').Page, trans
 }
 
 /** Wait until the ACTIVE chat surface's transcript contains `text`. */
-async function waitForActiveTranscriptText(
-  page: import('@playwright/test').Page,
-  text: string,
-  timeout = 30_000
-): Promise<void> {
+async function waitForActiveTranscriptText(page: Page, text: string, timeout = 30_000): Promise<void> {
   await page.waitForFunction(
     ([expected, surfaceSelector]: [string, string]) => {
       const surfaces = document.querySelectorAll(surfaceSelector)
@@ -305,7 +303,7 @@ async function waitForActiveTranscriptText(
   )
 }
 
-async function waitForActiveTranscriptWithoutText(page: import('@playwright/test').Page, text: string): Promise<void> {
+async function waitForActiveTranscriptWithoutText(page: Page, text: string): Promise<void> {
   await page.waitForFunction(
     ([expected, surfaceSelector]: [string, string]) => {
       const surfaces = document.querySelectorAll(surfaceSelector)
@@ -319,13 +317,13 @@ async function waitForActiveTranscriptWithoutText(page: import('@playwright/test
 }
 
 /** Stack an empty tab while leaving the current transcript mounted and warm. */
-async function openNewSessionTab(page: import('@playwright/test').Page, priorText: string): Promise<void> {
+async function openNewSessionTab(page: Page, priorText: string): Promise<void> {
   await page.locator('[data-slot="sidebar"] button[aria-label="New session"]').first().click()
   await waitForActiveTranscriptWithoutText(page, priorText)
 }
 
 /** Stop the render counter and return the recorded burst/reconcile counts. */
-async function readRenderCount(page: import('@playwright/test').Page): Promise<{
+async function readRenderCount(page: Page): Promise<{
   bursts: number
   mutations: number
   timeline: number[]
@@ -344,7 +342,7 @@ async function readRenderCount(page: import('@playwright/test').Page): Promise<{
   })
 }
 
-async function observedViewportIsActive(page: import('@playwright/test').Page): Promise<boolean> {
+async function observedViewportIsActive(page: Page): Promise<boolean> {
   return page.evaluate((surfaceSelector: string) => {
     const surfaces = document.querySelectorAll(surfaceSelector)
     const activeViewport = surfaces[surfaces.length - 1]?.querySelector('[data-slot="aui_thread-viewport"]')
@@ -370,7 +368,7 @@ function assertNoRepaint(
   ).toBe(0)
 }
 
-test('tab reactivation preserves the mounted transcript without repainting', async ({}, testInfo) => {
+test('tab reactivation preserves the mounted transcript without repainting', async (_fixtures, testInfo) => {
   const page = fixture!.page
 
   // Wait for the sidebar to populate with our seeded session.
