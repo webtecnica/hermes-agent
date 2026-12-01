@@ -102,14 +102,15 @@ _MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
 _MESSAGE_UID_BACKFILL_CHUNK = 2000
 _MESSAGE_UID_BACKFILL_BUDGET_S = 1.0
 
-# Data-backfill progress, tracked separately from schema_version. The chain never advances
-# schema_version on a runtime without FTS5 ("claiming current would lie"), so the
-# ``current_version < N`` gates alone re-ran these data backfills on EVERY writable open of such a
-# store. Each marker records that its backfill already ran for this store and is written in the same
-# transaction as the backfill it covers (#162255). The v16 orphan arm also records the highest
-# sessions.rowid it covered, so a later pass could never claim rows written after it.
+# Data-backfill progress, tracked separately from schema_version. The migration chain never stamps
+# schema_version on a runtime without FTS5 ("claiming current would lie"), so the ``current_version < N``
+# gates alone re-ran these data backfills on EVERY writable open of such a store. Each marker records
+# that its backfill already ran for this store and is written on the same cursor right after the
+# backfill it covers (#162255). The v16 orphan arm also keeps the highest sessions.rowid it was allowed
+# to look at, written BEFORE the UPDATE: the writer connection is autocommit, so an interrupted open
+# must resume from the recorded boundary instead of widening it to rows written since.
 _DELEGATE_ORPHAN_BACKFILL_DONE = "delegate_orphan_backfill"
-_DELEGATE_ORPHAN_BACKFILL_HIGH_WATER = "delegate_orphan_backfill_high_water"
+_DELEGATE_ORPHAN_BACKFILL_CURSOR = "delegate_orphan_backfill_rowid"
 _GATEWAY_METADATA_BACKFILL_DONE = "gateway_metadata_backfill"
 _SESSION_MODEL_USAGE_SEED_DONE = "session_model_usage_seed"
 
@@ -1235,8 +1236,14 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
             # every writable open: it then tagged ordinary chats written after the first pass, and
             # `_delegate_from` hides a row from every session picker while no later pass removes
             # `__orphaned__`. Bound the heuristic to the sessions rows that existed when it first
-            # ran (highest rowid now, recorded with the done marker in this same transaction).
-            high_water = cursor.execute("SELECT COALESCE(MAX(rowid), 0) FROM sessions").fetchone()[0]
+            # ran: the boundary is read from the marker, or taken and recorded before the UPDATE so a
+            # later attempt (an interrupted open) reuses it instead of recomputing a wider one.
+            boundary_row = _meta_row(cursor, _DELEGATE_ORPHAN_BACKFILL_CURSOR)
+            if boundary_row is None:
+                boundary = cursor.execute("SELECT COALESCE(MAX(rowid), 0) FROM sessions").fetchone()[0]
+                holder.set_meta(_DELEGATE_ORPHAN_BACKFILL_CURSOR, str(boundary), cursor=cursor)
+            else:
+                boundary = int(boundary_row[0])
             cursor.execute(
                 "UPDATE sessions SET model_config = json_set("
                 "COALESCE(model_config, '{}'), '$._delegate_from', '__orphaned__') WHERE parent_session_id IS NULL "
@@ -1247,9 +1254,8 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                 "AND NOT EXISTS (SELECT 1 FROM sessions ch "
                 "                WHERE ch.parent_session_id = sessions.id) "
                 "AND sessions.rowid <= ?",
-                (high_water,),
+                (boundary,),
             )
-            holder.set_meta(_DELEGATE_ORPHAN_BACKFILL_HIGH_WATER, str(high_water), cursor=cursor)
             holder.set_meta(_DELEGATE_ORPHAN_BACKFILL_DONE, "1", cursor=cursor)
     if current_version < 18 and _meta_row(cursor, _GATEWAY_METADATA_BACKFILL_DONE) is None:
         # v18: best-effort gateway metadata backfill from sessions.json.

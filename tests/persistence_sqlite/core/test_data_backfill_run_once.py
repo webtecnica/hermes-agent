@@ -144,6 +144,28 @@ def test_reopening_a_fts5_less_store_n_times_leaves_it_unchanged(tmp_path, witho
     assert _state(path) == baseline, "a re-open changed the store"
 
 
+def test_an_interrupted_first_pass_resumes_from_the_recorded_boundary(tmp_path, without_fts5):
+    """The boundary is recorded before the UPDATE, so a lost done marker cannot widen it."""
+    path = tmp_path / "state.db"
+    db = StoreHolder(db_path=path)
+    _write_cli_chat_with_tool_call(db, "legacy-orphan")
+    _downgrade(db, 15)
+    db.close()
+
+    StoreHolder(db_path=path).close()  # the first pass records boundary + done
+    live = StoreHolder(db_path=path)  # ordinary use, then the store dies before the done marker lands
+    try:
+        _write_cli_chat_with_tool_call(live, "written-after-the-first-pass")
+    finally:
+        live.close()
+    with sqlite3.connect(path) as raw:
+        raw.execute("DELETE FROM state_meta WHERE key = ?", ("delegate_orphan_backfill",))
+
+    StoreHolder(db_path=path).close()  # re-runs the v16 block from the stored boundary
+
+    assert _model_config(path, "written-after-the-first-pass") is None, "the resumed pass widened the boundary"
+
+
 def test_a_legacy_orphan_row_is_still_tagged_on_the_first_pass(tmp_path, without_fts5):
     path = tmp_path / "state.db"
     db = StoreHolder(db_path=path)
