@@ -28,6 +28,7 @@ app.whenReady().then(() => {
     globalName: 'MessagesBelow',
     write: false
   })
+
   const app = await _electron.launch({
     executablePath: resolveElectronBinary([path.resolve('.'), path.resolve('../..')]),
     args: ['--no-sandbox', main]
@@ -37,6 +38,7 @@ app.whenReady().then(() => {
     const page = await app.firstWindow()
     await page.setContent('<div id="viewport" style="height:600px;overflow:auto"><div id="content"></div></div>')
     await page.addScriptTag({ content: bundle.outputFiles[0].text })
+
     const results = await page.evaluate(async () => {
       const count = 512
       const viewport = document.getElementById('viewport')!
@@ -56,18 +58,22 @@ app.whenReady().then(() => {
         top += height
       }
 
-      const api = (window as unknown as {
-        MessagesBelow: {
-          createMessagesBelowReader: (
-            viewport: HTMLElement,
-            content: HTMLElement
-          ) => { read: () => { count: number; settled: boolean } }
+      const api = (
+        window as unknown as {
+          MessagesBelow: {
+            createMessagesBelowReader: (
+              viewport: HTMLElement,
+              content: HTMLElement
+            ) => { read: () => { count: number; settled: boolean } }
+          }
         }
-      }).MessagesBelow
+      ).MessagesBelow
+
       const reader = api.createMessagesBelowReader(viewport, content)
       const original = Element.prototype.getBoundingClientRect
       let outer = 0
       let inner = 0
+
       Element.prototype.getBoundingClientRect = function () {
         if (this.getAttribute('data-slot') === 'aui_message-group') {
           outer++
@@ -117,6 +123,7 @@ app.whenReady().then(() => {
 
             if (groupRect.top >= bottom) {
               reference += messages.length
+
               continue
             }
 

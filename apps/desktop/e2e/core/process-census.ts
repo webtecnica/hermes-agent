@@ -65,9 +65,12 @@ export function listProcesses(): ProcInfo[] {
   return String(listing ?? '')
     .split(/\r?\n/)
     .flatMap(line => {
-      const match = process.platform === 'win32' ? /^(\d+)\t(\d+)\t(.*)$/.exec(line) : /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)
+      const match =
+        process.platform === 'win32' ? /^(\d+)\t(\d+)\t(.*)$/.exec(line) : /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)
 
-      return match && match[3].trim() ? [{ pid: Number(match[1]), ppid: Number(match[2]), cmdline: match[3].trim() }] : []
+      return match && match[3].trim()
+        ? [{ pid: Number(match[1]), ppid: Number(match[2]), cmdline: match[3].trim() }]
+        : []
     })
 }
 
@@ -76,7 +79,10 @@ const recordedRoots = new Map<string, Set<number>>()
 /** Gateway pids recorded in the sandbox's `gateway.lock` files (launch home + each profile home). */
 function lockedGatewayPids(hermesHome: string): number[] {
   const profilesDir = path.join(hermesHome, 'profiles')
-  const homes = [hermesHome, ...(fs.existsSync(profilesDir) ? fs.readdirSync(profilesDir).map(name => path.join(profilesDir, name)) : [])]
+  const homes = [
+    hermesHome,
+    ...(fs.existsSync(profilesDir) ? fs.readdirSync(profilesDir).map(name => path.join(profilesDir, name)) : [])
+  ]
 
   return homes.flatMap(home => {
     try {
@@ -99,7 +105,9 @@ export function sandboxProcessesOf(hermesHome: string, exclude = process.pid): P
       const info = Number.isInteger(pid) && pid !== exclude ? readProc(pid) : null
 
       // Zombies have an empty cmdline and are already dead for our purposes.
-      return info?.cmdline && (info.environ + '\0').includes(needle) ? [{ pid, ppid: info.ppid, cmdline: info.cmdline }] : []
+      return info?.cmdline && (info.environ + '\0').includes(needle)
+        ? [{ pid, ppid: info.ppid, cmdline: info.cmdline }]
+        : []
     })
   }
 
@@ -117,7 +125,7 @@ export function sandboxProcessesOf(hermesHome: string, exclude = process.pid): P
   const members = new Set([...roots].filter(pid => live.has(pid)))
   const parents = new Set(roots)
 
-  for (let grew = true; grew; ) {
+  for (let grew = true; grew;) {
     grew = false
 
     for (const proc of all) {
@@ -170,7 +178,10 @@ export function processesTagged(tag: string): ProcInfo[] {
 
 /** `value` single-quoted for the POSIX shell the terminal tool runs (Git Bash on Windows). */
 export function shellQuote(value: string): string {
-  const posix = process.platform === 'win32' ? value.replace(/^([A-Za-z]):[\\/]/, (_, d: string) => `/${d.toLowerCase()}/`).replace(/\\/g, '/') : value
+  const posix =
+    process.platform === 'win32'
+      ? value.replace(/^([A-Za-z]):[\\/]/, (_, d: string) => `/${d.toLowerCase()}/`).replace(/\\/g, '/')
+      : value
 
   return `'${posix.replace(/'/g, `'\\''`)}'`
 }

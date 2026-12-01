@@ -7,10 +7,10 @@
 
 import { type TestInfo } from '@playwright/test'
 
-import { expect, test, type Page } from './test'
+import { CORRECTION_SWITCH_TRIGGER, MOCK_REPLY } from '../../../tests-js/scripts/mock-server'
 
 import { type MockBackendFixture, setupMockBackend, waitForAppReady } from './fixtures'
-import { CORRECTION_SWITCH_TRIGGER, MOCK_REPLY } from '../../../tests-js/scripts/mock-server'
+import { expect, type Page, test } from './test'
 
 const OTHER_SESSION_PROMPT = 'E2E persisted session used for a warm resume.'
 const ORIGINAL_PROMPT = `${CORRECTION_SWITCH_TRIGGER}: original prompt must remain singular after a correction.`
@@ -60,7 +60,7 @@ async function waitForTranscriptText(page: Page, text: string): Promise<void> {
       return (active?.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').includes(expected)
     },
     [text, SURFACE] as [string, string],
-    { timeout: 30_000 },
+    { timeout: 30_000 }
   )
 }
 
@@ -69,18 +69,23 @@ async function textNodeOccurrences(page: Page, text: string): Promise<number> {
     ([expected, surfaceSelector]: [string, string]) => {
       const surfaces = document.querySelectorAll(surfaceSelector)
       const viewport = surfaces[surfaces.length - 1]?.querySelector('[data-slot="aui_thread-viewport"]')
-      if (!viewport) return 0
+
+      if (!viewport) {
+        return 0
+      }
 
       const walker = document.createTreeWalker(viewport, NodeFilter.SHOW_TEXT)
       let count = 0
+
       while (walker.nextNode()) {
         if (walker.currentNode.textContent?.includes(expected)) {
           count += 1
         }
       }
+
       return count
     },
-    [text, SURFACE] as [string, string],
+    [text, SURFACE] as [string, string]
   )
 }
 
@@ -88,7 +93,10 @@ async function transcriptTextOrder(page: Page): Promise<string[]> {
   return page.evaluate((surfaceSelector: string) => {
     const surfaces = document.querySelectorAll(surfaceSelector)
     const viewport = surfaces[surfaces.length - 1]?.querySelector('[data-slot="aui_thread-viewport"]')
-    if (!viewport) return []
+
+    if (!viewport) {
+      return []
+    }
 
     return Array.from(viewport.querySelectorAll<HTMLElement>('[data-role="message"], [data-message-id]'))
       .map(message => message.textContent?.trim() ?? '')
@@ -100,10 +108,13 @@ async function transcriptMessageOrder(page: Page): Promise<string[]> {
   return page.evaluate((surfaceSelector: string) => {
     const surfaces = document.querySelectorAll(surfaceSelector)
     const viewport = surfaces[surfaces.length - 1]?.querySelector('[data-slot="aui_thread-viewport"]')
-    if (!viewport) return []
+
+    if (!viewport) {
+      return []
+    }
 
     return Array.from(
-      viewport.querySelectorAll<HTMLElement>('[data-role="user"], [data-role="assistant"], [data-role="system"]'),
+      viewport.querySelectorAll<HTMLElement>('[data-role="user"], [data-role="assistant"], [data-role="system"]')
     )
       .map(message => message.textContent?.trim() ?? '')
       .filter(Boolean)
@@ -127,7 +138,7 @@ async function openFreshDraft(page: Page, priorSessionText: string): Promise<voi
       return surfaces.length > 0 && !transcript.includes(priorText)
     },
     [priorSessionText, SURFACE] as [string, string],
-    { timeout: 15_000 },
+    { timeout: 15_000 }
   )
 }
 
@@ -153,8 +164,13 @@ async function reopenInferenceSession(page: Page): Promise<void> {
 
 function relevantOrder(messages: string[]): string[] {
   return messages.flatMap(message => {
-    if (message.includes(ORIGINAL_PROMPT)) return [ORIGINAL_PROMPT]
-    if (message.includes(CORRECTION)) return [CORRECTION]
+    if (message.includes(ORIGINAL_PROMPT)) {
+      return [ORIGINAL_PROMPT]
+    }
+
+    if (message.includes(CORRECTION)) {
+      return [CORRECTION]
+    }
 
     return []
   })
@@ -162,9 +178,17 @@ function relevantOrder(messages: string[]): string[] {
 
 function steerTurnOrder(messages: string[]): string[] {
   return messages.flatMap(message => {
-    if (message.includes(ORIGINAL_PROMPT)) return [ORIGINAL_PROMPT]
-    if (message.includes(CORRECTION)) return [CORRECTION]
-    if (message.includes(CORRECTED_REPLY)) return [CORRECTED_REPLY]
+    if (message.includes(ORIGINAL_PROMPT)) {
+      return [ORIGINAL_PROMPT]
+    }
+
+    if (message.includes(CORRECTION)) {
+      return [CORRECTION]
+    }
+
+    if (message.includes(CORRECTED_REPLY)) {
+      return [CORRECTED_REPLY]
+    }
 
     return []
   })
@@ -175,7 +199,7 @@ test.describe('correction session switch', () => {
 
   test.beforeEach(async () => {
     fixture = await setupMockBackend({
-      mockServer: { holdFirstStreamForPrompt: INFERENCE_SWITCH_TRIGGER },
+      mockServer: { holdFirstStreamForPrompt: INFERENCE_SWITCH_TRIGGER }
     })
     await waitForAppReady(fixture, 120_000)
   })
@@ -223,7 +247,7 @@ test.describe('correction session switch', () => {
     await expect
       .poll(async () => relevantOrder(await transcriptTextOrder(page)), {
         message: 'correction should stay in place after the warm resume',
-        timeout: 30_000,
+        timeout: 30_000
       })
       .toEqual(orderBeforeSwitch)
     await page.screenshot({ path: testInfo.outputPath('correction-after-warm-resume.png') })
@@ -238,7 +262,7 @@ test.describe('correction session switch', () => {
     await expect
       .poll(async () => steerTurnOrder(await transcriptMessageOrder(page)), {
         message: 'steered turn should settle as prompt → correction → corrected reply',
-        timeout: 30_000,
+        timeout: 30_000
       })
       .toEqual([ORIGINAL_PROMPT, CORRECTION, CORRECTED_REPLY])
   })

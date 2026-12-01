@@ -29,6 +29,7 @@ app.whenReady().then(() => {
     globalName: 'TimelinePosition',
     write: false
   })
+
   const app = await _electron.launch({
     executablePath: resolveElectronBinary([path.resolve('.'), path.resolve('../..')]),
     args: ['--no-sandbox', main]
@@ -38,6 +39,7 @@ app.whenReady().then(() => {
     const page = await app.firstWindow()
     await page.setContent('<div id="viewport" style="height:600px;overflow:auto"></div>')
     await page.addScriptTag({ content: bundle.outputFiles[0].text })
+
     const results = await page.evaluate(async () => {
       const count = 512
       const viewport = document.getElementById('viewport')!
@@ -55,15 +57,22 @@ app.whenReady().then(() => {
         top += height
       }
 
-      const api = (window as unknown as {
-        TimelinePosition: {
-          createTimelinePositionReader: (viewport: HTMLElement, indexes: Map<string, number>) => { read: () => number }
+      const api = (
+        window as unknown as {
+          TimelinePosition: {
+            createTimelinePositionReader: (
+              viewport: HTMLElement,
+              indexes: Map<string, number>
+            ) => { read: () => number }
+          }
         }
-      }).TimelinePosition
+      ).TimelinePosition
+
       const reader = api.createTimelinePositionReader(viewport, new Map(starts.map((_, index) => [`u${index}`, index])))
       const original = Element.prototype.getBoundingClientRect
       let outer = 0
       let inner = 0
+
       Element.prototype.getBoundingClientRect = function () {
         if (this.getAttribute('data-slot') === 'aui_message-group') {
           outer++
@@ -118,7 +127,10 @@ app.whenReady().then(() => {
       expect(row.baselineReads).toBe(512)
     }
 
-    await testInfo.attach('timeline-measurements.json', { body: JSON.stringify(results, null, 2), contentType: 'application/json' })
+    await testInfo.attach('timeline-measurements.json', {
+      body: JSON.stringify(results, null, 2),
+      contentType: 'application/json'
+    })
     await page.screenshot({ path: testInfo.outputPath('timeline-geometry.png') })
   } finally {
     await app.close()

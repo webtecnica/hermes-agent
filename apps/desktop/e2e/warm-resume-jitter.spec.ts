@@ -33,13 +33,7 @@
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 import { startMockServer } from '../../../tests-js/scripts/mock-server'
 
-import {
-  buildAppEnv,
-  createSandbox,
-  launchDesktop,
-  type MockBackendFixture,
-  waitForAppReady,
-} from './fixtures'
+import { buildAppEnv, createSandbox, launchDesktop, type MockBackendFixture, waitForAppReady } from './fixtures'
 import { RealSessionBuilder } from './real-session-builder'
 import { expect, test } from './test'
 
@@ -65,11 +59,13 @@ const RNG_SEED = 42
 /** Mulberry32 — tiny deterministic PRNG. */
 function mulberry32(seed: number): () => number {
   let a = seed
+
   return () => {
     a |= 0
     a = (a + 0x6d2b79f5) | 0
     let t = Math.imul(a ^ (a >>> 15), 1 | a)
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 }
@@ -78,9 +74,11 @@ function mulberry32(seed: number): () => number {
 function gibberish(rng: () => number): string {
   const len = 30 + Math.floor(rng() * 20)
   let s = ''
+
   for (let i = 0; i < len; i++) {
     s += String.fromCharCode(97 + Math.floor(rng() * 26))
   }
+
   return s
 }
 
@@ -122,6 +120,7 @@ async function setupSeededMockBackend(): Promise<MockBackendFixture> {
   // 3. Produce all 16 user/assistant pairs through the real TUI gateway,
   // AIAgent, mock provider, and session-store persistence path before desktop starts.
   const builder = await RealSessionBuilder.start(sandbox.hermesHome)
+
   try {
     await builder.createSession({ title: SESSION_TITLE, turns: generateSessionTurns() })
   } finally {
@@ -142,7 +141,7 @@ async function setupSeededMockBackend(): Promise<MockBackendFixture> {
       await app.close().catch(() => undefined)
       await mock.close()
       sandbox.cleanup()
-    },
+    }
   }
 }
 
@@ -168,107 +167,131 @@ test.afterAll(async () => {
  *   after the initial paint, catching key-based reconciles that don't
  *   add/remove nodes.
  */
-async function installRenderCounter(
-  page: import('@playwright/test').Page,
-  transcriptText?: string,
-): Promise<void> {
-  await page.evaluate(([visibleSelector, allSelector, expected]: [string, string, string | undefined]) => {
-    const surfaces = [...document.querySelectorAll(expected ? allSelector : visibleSelector)]
-    const surface = expected
-      ? surfaces.find(candidate =>
-          (candidate.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').includes(expected),
+async function installRenderCounter(page: import('@playwright/test').Page, transcriptText?: string): Promise<void> {
+  await page.evaluate(
+    ([visibleSelector, allSelector, expected]: [string, string, string | undefined]) => {
+      const surfaces = [...document.querySelectorAll(expected ? allSelector : visibleSelector)]
+
+      const surface = expected
+        ? surfaces.find(candidate =>
+            (candidate.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').includes(expected)
+          )
+        : surfaces.at(-1)
+
+      const viewport = surface?.querySelector('[data-slot="aui_thread-viewport"]')
+
+      if (!viewport) {
+        const diag = [...document.querySelectorAll(allSelector)].map(s => ({
+          hidden: Boolean(s.closest('[data-pane-hidden]')),
+          target: s.getAttribute('data-composer-target'),
+          hasViewport: Boolean(s.querySelector('[data-slot="aui_thread-viewport"]')),
+          textLen: (s.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').length,
+          head: (s.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').slice(0, 80),
+          tail: (s.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').slice(-80),
+          includesExpected: expected
+            ? (s.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').includes(expected)
+            : null
+        }))
+
+        throw new Error(
+          'Thread viewport not found before warm resume DIAG=' + JSON.stringify(diag) + ' expected=' + expected
         )
-      : surfaces.at(-1)
-    const viewport = surface?.querySelector('[data-slot="aui_thread-viewport"]')
-    if (!viewport) {
-      const diag = [...document.querySelectorAll(allSelector)].map(s => ({
-        hidden: Boolean(s.closest('[data-pane-hidden]')),
-        target: s.getAttribute('data-composer-target'),
-        hasViewport: Boolean(s.querySelector('[data-slot="aui_thread-viewport"]')),
-        textLen: (s.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').length,
-        head: (s.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').slice(0, 80),
-        tail: (s.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').slice(-80),
-        includesExpected: expected ? (s.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').includes(expected) : null,
-      }))
-      throw new Error('Thread viewport not found before warm resume DIAG=' + JSON.stringify(diag) + ' expected=' + expected)
-    }
-
-    const state = { bursts: 0, mutations: 0, timeline: [] as number[], stopped: false, reconciles: 0 }
-    const debugWindow = window as unknown as {
-      __RENDER_COUNT__: typeof state
-      __RENDER_VIEWPORT__: Element
-    }
-    debugWindow.__RENDER_COUNT__ = state
-    debugWindow.__RENDER_VIEWPORT__ = viewport
-
-    let currentBatch = 0
-    let flushTimer: ReturnType<typeof setTimeout> | null = null
-
-    const flush = () => {
-      flushTimer = null
-      if (currentBatch > 0 && !state.stopped) {
-        state.bursts += 1
-        state.timeline.push(currentBatch)
-        currentBatch = 0
       }
-    }
 
-    const observer = new MutationObserver(records => {
-      if (state.stopped) return
-      let batchAdded = 0
-      for (const record of records) {
-        state.mutations += 1
-        if (record.type === 'childList' && record.addedNodes.length > 0) {
-          batchAdded += 1
+      const state = { bursts: 0, mutations: 0, timeline: [] as number[], stopped: false, reconciles: 0 }
+
+      const debugWindow = window as unknown as {
+        __RENDER_COUNT__: typeof state
+        __RENDER_VIEWPORT__: Element
+      }
+
+      debugWindow.__RENDER_COUNT__ = state
+      debugWindow.__RENDER_VIEWPORT__ = viewport
+
+      let currentBatch = 0
+      let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+      const flush = () => {
+        flushTimer = null
+
+        if (currentBatch > 0 && !state.stopped) {
+          state.bursts += 1
+          state.timeline.push(currentBatch)
+          currentBatch = 0
         }
       }
-      if (batchAdded > 0) {
-        currentBatch += batchAdded
-        if (flushTimer) clearTimeout(flushTimer)
-        flushTimer = setTimeout(flush, 5)
-      }
-    })
 
-    observer.observe(viewport, {
-      childList: true,
-      subtree: true,
-      attributes: false,
-      characterData: false,
-    })
-
-    // Poll the first message's text content every 2ms. The MutationObserver
-    // only catches childList additions; React may reconcile by key without
-    // adding/removing nodes (same keys → in-place prop update → no childList
-    // mutation). The poll catches this by detecting text content changes in
-    // the first message after the initial paint. Metadata-only changes (model
-    // name, busy indicator) don't affect message text, so they don't produce
-    // false positives.
-    const contentEl = viewport.querySelector('[data-slot="aui_thread-content"]') ?? viewport
-    let lastFirstMsgText = ''
-    let hasMessages = false
-    const pollInterval = setInterval(() => {
-      if (state.stopped) {
-        clearInterval(pollInterval)
-        return
-      }
-      const firstMsg = contentEl.querySelector('[data-role="message"], [data-message-id]')
-      const firstMsgText = firstMsg?.textContent ?? ''
-      if (firstMsgText && firstMsgText !== lastFirstMsgText) {
-        if (hasMessages) {
-          state.reconciles = (state.reconciles ?? 0) + 1
+      const observer = new MutationObserver(records => {
+        if (state.stopped) {
+          return
         }
-        lastFirstMsgText = firstMsgText
-        hasMessages = true
-      }
-    }, 2)
-  }, [SURFACE, ALL_SURFACES, transcriptText] as [string, string, string | undefined])
+        let batchAdded = 0
+
+        for (const record of records) {
+          state.mutations += 1
+
+          if (record.type === 'childList' && record.addedNodes.length > 0) {
+            batchAdded += 1
+          }
+        }
+
+        if (batchAdded > 0) {
+          currentBatch += batchAdded
+
+          if (flushTimer) {
+            clearTimeout(flushTimer)
+          }
+          flushTimer = setTimeout(flush, 5)
+        }
+      })
+
+      observer.observe(viewport, {
+        childList: true,
+        subtree: true,
+        attributes: false,
+        characterData: false
+      })
+
+      // Poll the first message's text content every 2ms. The MutationObserver
+      // only catches childList additions; React may reconcile by key without
+      // adding/removing nodes (same keys → in-place prop update → no childList
+      // mutation). The poll catches this by detecting text content changes in
+      // the first message after the initial paint. Metadata-only changes (model
+      // name, busy indicator) don't affect message text, so they don't produce
+      // false positives.
+      const contentEl = viewport.querySelector('[data-slot="aui_thread-content"]') ?? viewport
+      let lastFirstMsgText = ''
+      let hasMessages = false
+
+      const pollInterval = setInterval(() => {
+        if (state.stopped) {
+          clearInterval(pollInterval)
+
+          return
+        }
+
+        const firstMsg = contentEl.querySelector('[data-role="message"], [data-message-id]')
+        const firstMsgText = firstMsg?.textContent ?? ''
+
+        if (firstMsgText && firstMsgText !== lastFirstMsgText) {
+          if (hasMessages) {
+            state.reconciles = (state.reconciles ?? 0) + 1
+          }
+
+          lastFirstMsgText = firstMsgText
+          hasMessages = true
+        }
+      }, 2)
+    },
+    [SURFACE, ALL_SURFACES, transcriptText] as [string, string, string | undefined]
+  )
 }
 
 /** Wait until the ACTIVE chat surface's transcript contains `text`. */
 async function waitForActiveTranscriptText(
   page: import('@playwright/test').Page,
   text: string,
-  timeout = 30_000,
+  timeout = 30_000
 ): Promise<void> {
   await page.waitForFunction(
     ([expected, surfaceSelector]: [string, string]) => {
@@ -278,14 +301,11 @@ async function waitForActiveTranscriptText(
       return (active?.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').includes(expected)
     },
     [text, SURFACE] as [string, string],
-    { timeout },
+    { timeout }
   )
 }
 
-async function waitForActiveTranscriptWithoutText(
-  page: import('@playwright/test').Page,
-  text: string,
-): Promise<void> {
+async function waitForActiveTranscriptWithoutText(page: import('@playwright/test').Page, text: string): Promise<void> {
   await page.waitForFunction(
     ([expected, surfaceSelector]: [string, string]) => {
       const surfaces = document.querySelectorAll(surfaceSelector)
@@ -294,7 +314,7 @@ async function waitForActiveTranscriptWithoutText(
       return !(active?.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').includes(expected)
     },
     [text, SURFACE] as [string, string],
-    { timeout: 15_000 },
+    { timeout: 15_000 }
   )
 }
 
@@ -315,9 +335,11 @@ async function readRenderCount(page: import('@playwright/test').Page): Promise<{
     type RenderCount = { bursts: number; mutations: number; timeline: number[]; stopped: boolean; reconciles: number }
     const w = window as unknown as { __RENDER_COUNT__?: RenderCount }
     const rc = w.__RENDER_COUNT__
+
     if (rc) {
       rc.stopped = true
     }
+
     return rc ? { bursts: rc.bursts, mutations: rc.mutations, timeline: rc.timeline, reconciles: rc.reconciles } : null
   })
 }
@@ -333,16 +355,18 @@ async function observedViewportIsActive(page: import('@playwright/test').Page): 
 }
 
 /** A kept-alive tab must become visible without rebuilding its transcript. */
-function assertNoRepaint(result: { bursts: number; mutations: number; timeline: number[]; reconciles: number } | null): void {
+function assertNoRepaint(
+  result: { bursts: number; mutations: number; timeline: number[]; reconciles: number } | null
+): void {
   expect(result, 'MutationObserver should have recorded render data').toBeTruthy()
   expect(
     result!.bursts,
     `Expected no additive render bursts for a kept-alive tab, but got ${result!.bursts}. ` +
-      `Mutation timeline: ${JSON.stringify(result!.timeline)}.`,
+      `Mutation timeline: ${JSON.stringify(result!.timeline)}.`
   ).toBe(0)
   expect(
     result!.reconciles,
-    `Expected no transcript reconciles for a kept-alive tab, but got ${result!.reconciles}.`,
+    `Expected no transcript reconciles for a kept-alive tab, but got ${result!.reconciles}.`
   ).toBe(0)
 }
 
@@ -350,10 +374,8 @@ test('tab reactivation preserves the mounted transcript without repainting', asy
   const page = fixture!.page
 
   // Wait for the sidebar to populate with our seeded session.
-  const sessionRow = page
-    .locator('[data-slot="sidebar"] button')
-    .filter({ hasText: SESSION_TITLE })
-    .first()
+  const sessionRow = page.locator('[data-slot="sidebar"] button').filter({ hasText: SESSION_TITLE }).first()
+
   await sessionRow.waitFor({ state: 'visible', timeout: 60_000 })
 
   // Step 1: Cold resume — click the session row to load it.

@@ -309,7 +309,9 @@ test('a steer at every point of a tool turn, then reload and switch back', async
           toolCalls: [
             {
               name: 'terminal',
-              args: { command: `touch ${shellQuote(ready)}; while [ ! -e ${shellQuote(release)} ]; do sleep 0.05; done; echo core-ran` }
+              args: {
+                command: `touch ${shellQuote(ready)}; while [ ! -e ${shellQuote(release)} ]; do sleep 0.05; done; echo core-ran`
+              }
             }
           ]
         },

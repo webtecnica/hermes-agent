@@ -31,7 +31,7 @@ export function electronBinaryName(platform: NodeJS.Platform = process.platform)
  * Where an install leaves the binary under each root, in probe order.
  */
 export function electronDistCandidates(roots: string[], platform: NodeJS.Platform = process.platform): string[] {
-  return roots.map((root) => path.join(root, 'node_modules', 'electron', 'dist', electronBinaryName(platform)))
+  return roots.map(root => path.join(root, 'node_modules', 'electron', 'dist', electronBinaryName(platform)))
 }
 
 /** The PATH-lookup command for this platform. Windows has `where`, not `which`. */
@@ -93,6 +93,6 @@ export function resolveElectronBinary(roots: string[]): string {
 
   throw new Error(
     `Electron binary not found. Searched ${electronDistCandidates(roots).join(', ')} and PATH. ` +
-      'Run "pnpm install --frozen-lockfile" from the repo root to install devDependencies.',
+      'Run "pnpm install --frozen-lockfile" from the repo root to install devDependencies.'
   )
 }

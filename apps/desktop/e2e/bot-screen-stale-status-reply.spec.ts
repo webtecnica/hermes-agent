@@ -4,13 +4,7 @@ import path from 'node:path'
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 import { startMockServer } from '../../../tests-js/scripts/mock-server'
 
-import {
-  buildAppEnv,
-  createSandbox,
-  launchDesktop,
-  type MockBackendFixture,
-  waitForAppReady
-} from './fixtures'
+import { buildAppEnv, createSandbox, launchDesktop, type MockBackendFixture, waitForAppReady } from './fixtures'
 import { RealSessionBuilder } from './real-session-builder'
 import { expect, test } from './test'
 
@@ -153,17 +147,26 @@ async function installScreenProbe(page: Page): Promise<void> {
   })
 }
 
-const probe = (page: Page) => page.evaluate(() => {
-  const state = (window as unknown as { __screenProbe: ScreenProbe }).__screenProbe
+const probe = (page: Page) =>
+  page.evaluate(() => {
+    const state = (window as unknown as { __screenProbe: ScreenProbe }).__screenProbe
 
-  return { held: state.held.length, log: [...state.log] }
-})
+    return { held: state.held.length, log: [...state.log] }
+  })
 
 const answer = (page: Page, index: number, result: unknown) =>
-  page.evaluate(([i, r]) => (window as unknown as { __screenProbe: { answer: (i: number, r: unknown) => void } }).__screenProbe.answer(i, r), [index, result] as const)
+  page.evaluate(
+    ([i, r]) =>
+      (window as unknown as { __screenProbe: { answer: (i: number, r: unknown) => void } }).__screenProbe.answer(i, r),
+    [index, result] as const
+  )
 
 const pushEvent = (page: Page, type: string, payload: unknown) =>
-  page.evaluate(([t, p]) => (window as unknown as { __screenProbe: { event: (t: string, p: unknown) => void } }).__screenProbe.event(t, p), [type, payload] as const)
+  page.evaluate(
+    ([t, p]) =>
+      (window as unknown as { __screenProbe: { event: (t: string, p: unknown) => void } }).__screenProbe.event(t, p),
+    [type, payload] as const
+  )
 
 const hero = (page: Page) => page.locator('button[aria-label^="Screen:"]').first()
 
@@ -183,7 +186,9 @@ async function revealScreenHero(page: Page): Promise<void> {
     await row.click()
 
     try {
-      await expect(page.getByText('Hello alpha', { exact: true }).filter({ visible: true }).first()).toBeVisible({ timeout: 45_000 })
+      await expect(page.getByText('Hello alpha', { exact: true }).filter({ visible: true }).first()).toBeVisible({
+        timeout: 45_000
+      })
 
       break
     } catch (error) {
@@ -297,7 +302,9 @@ test('pushed display.status / display.lease events keep updating the shipped lis
     profile_key: PROFILE_KEY,
     lease: { holder: 'human', viewer_id: null, viewer_hash: 'someone-else', since: 2, epoch: 2, reason: '' }
   })
-  await expect(hero(page)).toHaveAttribute('aria-label', 'Screen: Live · another viewer in control', { timeout: 10_000 })
+  await expect(hero(page)).toHaveAttribute('aria-label', 'Screen: Live · another viewer in control', {
+    timeout: 10_000
+  })
   await capture(page, '3-lease-event-applied')
 
   expect(pageErrors).toEqual([])

@@ -246,7 +246,6 @@ test('re-attaching to a running tool turn renders each segment once', async () =
         await proxy.close()
       }
     })
-
   })
 })
 
@@ -310,7 +309,9 @@ async function routeRedelivery(
       if (!state.redelivered && pick(msg)) {
         state.redelivered = true
         replay(delivered, msg).forEach((frame, index) =>
-          client.send(JSON.stringify({ ...frame, params: { ...frame.params, seq: frame.params.seq + 100_000 + index } }))
+          client.send(
+            JSON.stringify({ ...frame, params: { ...frame.params, seq: frame.params.seq + 100_000 + index } })
+          )
         )
       }
     })
@@ -327,7 +328,10 @@ test('a tool completion redelivered under a newer seq renders one tool row', asy
     const redelivery = await routeRedelivery(
       page,
       ws,
-      msg => msg?.method === 'event' && msg.params?.type === 'tool.complete' && JSON.stringify(msg.params.payload ?? {}).includes(tag)
+      msg =>
+        msg?.method === 'event' &&
+        msg.params?.type === 'tool.complete' &&
+        JSON.stringify(msg.params.payload ?? {}).includes(tag)
     )
 
     await page.reload()
@@ -345,7 +349,9 @@ test('a tool completion redelivered under a newer seq renders one tool row', asy
     await page.screenshot({ path: test.info().outputPath('redelivered-turn.png') })
     await assertTranscriptOracle(page, ws, provider, session, 'redelivered tool completion')
     await page.screenshot({ path: test.info().outputPath('redelivered-tool-row.png') })
-    const rows = viewport(page).locator('[data-tool-row]').filter({ hasText: `core-${tag}` })
+    const rows = viewport(page)
+      .locator('[data-tool-row]')
+      .filter({ hasText: `core-${tag}` })
     await expect(rows).toHaveCount(1)
   })
 })

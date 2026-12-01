@@ -32,7 +32,7 @@ test.describe('chat interaction with mock backend', () => {
     await runDesktopChatSmoke(fixture!.page, {
       mockUrl: fixture!.mockUrl,
       phase: 'installed',
-      outDir: test.info().outputPath('desktop-chat'),
+      outDir: test.info().outputPath('desktop-chat')
     })
   })
 

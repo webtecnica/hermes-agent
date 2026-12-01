@@ -46,7 +46,11 @@ async function setupKeyedBackend(mockServer: MockServerOptions, multiplex: boole
   const { app, page } = await launchDesktop(buildAppEnv(sandbox))
 
   return {
-    app, page, mock, mockUrl: mock.url, sandbox,
+    app,
+    page,
+    mock,
+    mockUrl: mock.url,
+    sandbox,
     cleanup: async () => {
       await app.close().catch(() => undefined)
       await mock.close()
@@ -58,18 +62,22 @@ async function setupKeyedBackend(mockServer: MockServerOptions, multiplex: boole
 /** Every shot in the maintainer's theme: dark, unless THEME=light. */
 async function applyTheme(): Promise<void> {
   const scheme: 'dark' | 'light' = process.env.THEME === 'light' ? 'light' : 'dark'
-  await fixture!.app.evaluate(({ nativeTheme }, mode) => { nativeTheme.themeSource = mode }, scheme)
+  await fixture!.app.evaluate(({ nativeTheme }, mode) => {
+    nativeTheme.themeSource = mode
+  }, scheme)
   await fixture!.page.emulateMedia({ colorScheme: scheme })
   await fixture!.page.waitForTimeout(300)
 }
 
 async function sizeWindow(): Promise<void> {
-  const bounds = await fixture!.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(win => {
-    win.unmaximize()
-    win.setBounds({ x: 0, y: 0, width: 1400, height: 900 })
+  const bounds = await fixture!.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().map(win => {
+      win.unmaximize()
+      win.setBounds({ x: 0, y: 0, width: 1400, height: 900 })
 
-    return win.getBounds()
-  }))
+      return win.getBounds()
+    })
+  )
 
   await fixture!.page.waitForTimeout(500)
   await applyTheme()
@@ -85,7 +93,9 @@ async function dumpState(page: Page, composerLabel: string) {
       region = region.parentElement
     }
 
-    const visibleLog = [...document.querySelectorAll('[role=log]')].find(el => (el as HTMLElement).offsetParent !== null)
+    const visibleLog = [...document.querySelectorAll('[role=log]')].find(
+      el => (el as HTMLElement).offsetParent !== null
+    )
 
     return {
       alerts: [...document.querySelectorAll('[role=alert]')].map(el => (el.textContent || '').trim()).filter(Boolean),
@@ -93,7 +103,9 @@ async function dumpState(page: Page, composerLabel: string) {
       log: (document.querySelector('[role=log]') as HTMLElement | null)?.innerText ?? null,
       visibleLog: (visibleLog as HTMLElement | undefined)?.innerText ?? null,
       region: ((region as HTMLElement | null)?.innerText ?? '').slice(0, 6000),
-      tabs: [...document.querySelectorAll('[role=tab]')].map(el => `${(el.textContent || '').trim()}${el.getAttribute('aria-selected') === 'true' ? ' [selected]' : ''}`)
+      tabs: [...document.querySelectorAll('[role=tab]')].map(
+        el => `${(el.textContent || '').trim()}${el.getAttribute('aria-selected') === 'true' ? ' [selected]' : ''}`
+      )
     }
   }, composerLabel)
 }
@@ -106,13 +118,21 @@ async function capture(name: string, composerLabel: string, extra: Record<string
     }
   })
   await page.screenshot({ path: path.join(SHOT_DIR, `${name}.png`) })
-  const dump = { ...(await dumpState(page, composerLabel)), ...extra, prompts: fixture!.mock.receivedPrompts.length, held: fixture!.mock.heldCompletionCount() }
+  const dump = {
+    ...(await dumpState(page, composerLabel)),
+    ...extra,
+    prompts: fixture!.mock.receivedPrompts.length,
+    held: fixture!.mock.heldCompletionCount()
+  }
   fs.writeFileSync(path.join(SHOT_DIR, `${name}.json`), JSON.stringify(dump, null, 2))
   probe(name, { header: dump.header, log: dump.log, alerts: dump.alerts })
 }
 
 async function openBots(page: Page): Promise<void> {
-  const tab = page.getByRole('button', { name: 'Bots', exact: true }).or(page.getByRole('tab', { name: 'Bots', exact: true })).first()
+  const tab = page
+    .getByRole('button', { name: 'Bots', exact: true })
+    .or(page.getByRole('tab', { name: 'Bots', exact: true }))
+    .first()
   await tab.click()
   await expect(page.getByRole('button', { name: 'New bot or group chat' })).toBeVisible()
 }
@@ -167,11 +187,20 @@ async function send(page: Page, roomName: string, composerLabel: string, text: s
     await expect(composer).toBeEnabled({ timeout: 5000 })
     await composer.fill(text)
     await composer.press('Enter')
-    await expect.poll(() => composer.evaluate(el => (el as HTMLTextAreaElement).value ?? el.textContent ?? ''), { timeout: 10_000 }).toBe('')
+    await expect
+      .poll(() => composer.evaluate(el => (el as HTMLTextAreaElement).value ?? el.textContent ?? ''), {
+        timeout: 10_000
+      })
+      .toBe('')
   }).toPass({ timeout: 150_000 })
 
-  const delivered = await expect.poll(() => fixture!.mock.receivedPrompts.some(p => p.includes(text.slice(0, 24))), { timeout: 60_000 })
-    .toBe(true).then(() => true, () => false)
+  const delivered = await expect
+    .poll(() => fixture!.mock.receivedPrompts.some(p => p.includes(text.slice(0, 24))), { timeout: 60_000 })
+    .toBe(true)
+    .then(
+      () => true,
+      () => false
+    )
 
   probe('send', { text: text.slice(0, 40), delivered })
 
@@ -212,7 +241,12 @@ async function shootExtras(page: Page, room: string, label: string): Promise<voi
     await reply.click()
     await page.waitForTimeout(500)
     await capture('07-reply-chip', label, { replyChip: await page.locator('[data-room-reply]').count() })
-    await page.locator('[data-room-reply]').getByRole('button').first().click().catch(() => undefined)
+    await page
+      .locator('[data-room-reply]')
+      .getByRole('button')
+      .first()
+      .click()
+      .catch(() => undefined)
     await composer.fill('')
   } else {
     probe('07-reply-chip', { skipped: 'no Reply action on the last member message' })
@@ -225,7 +259,10 @@ async function shootExtras(page: Page, room: string, label: string): Promise<voi
   await page.keyboard.press('Escape')
   await composer.fill('')
 
-  const title = page.getByRole('button', { name: /details/i }).filter({ visible: true }).first()
+  const title = page
+    .getByRole('button', { name: /details/i })
+    .filter({ visible: true })
+    .first()
 
   if (await title.count()) {
     await title.click()
@@ -235,17 +272,21 @@ async function shootExtras(page: Page, room: string, label: string): Promise<voi
   } else {
     probe('09-details-panel', { skipped: 'no details trigger' })
   }
-
 }
 
 /** The Bots list while the room works: its row with member avatars and the working glyph. */
 async function shootBotsRow(page: Page, room: string, label: string): Promise<void> {
   await openBots(page)
   await page.waitForTimeout(1500)
-  await capture('10-bots-row', label, { rowState: await page.locator('[data-room-state]').count(), row: await page.getByRole('button', { name: room, exact: true }).count() })
+  await capture('10-bots-row', label, {
+    rowState: await page.locator('[data-room-state]').count(),
+    row: await page.getByRole('button', { name: room, exact: true }).count()
+  })
   const tab = page.getByRole('tab', { name: new RegExp(`^${room}`) }).first()
 
-  if (await tab.count()) {await tab.click()}
+  if (await tab.count()) {
+    await tab.click()
+  }
 }
 
 test.afterEach(async () => {
@@ -253,7 +294,17 @@ test.afterEach(async () => {
   const logs = fixture && path.join(fixture.sandbox.hermesHome, 'logs')
 
   if (logs && fs.existsSync(logs)) {
-    fs.cpSync(logs, path.join(SHOT_DIR, `logs-${test.info().title.split(':')[0].replace(/[^a-z0-9]+/gi, '-')}`), { recursive: true })
+    fs.cpSync(
+      logs,
+      path.join(
+        SHOT_DIR,
+        `logs-${test
+          .info()
+          .title.split(':')[0]
+          .replace(/[^a-z0-9]+/gi, '-')}`
+      ),
+      { recursive: true }
+    )
   }
 
   await fixture?.cleanup()
@@ -268,38 +319,59 @@ test('gateway-owned room: working, settled, failure', async () => {
   const kickoff = 'Can the team get the release branch green? @builder scaffold it, @scout check the build logs.'
   const second = 'Thanks all. One more pass on the changelog before we ship?'
 
-  fixture = await setupKeyedBackend({
-    holdFirstCompletionContaining: 'SCOUT_42',
-    groupScripts: {
-      'release branch green': [
-        'E2E_SAY(builder)[Scaffold is up on `release/0.23`. {at}scout the CI run is yours.]',
-        `E2E_TOOL(scout)[terminal:echo SCOUT_$((40+2)); until test -f ${sentinel}; do sleep 0.5; done]`,
-        'E2E_SAY(scout)[Build logs are clean: **312 passed**, 0 failed. Ready to tag.]'
-      ].join(' '),
-      'changelog before we ship': 'E2E_FAIL(critic) E2E_SAY(builder)[Changelog reads well. Nothing more from me.]'
-    }
-  }, true)
+  fixture = await setupKeyedBackend(
+    {
+      holdFirstCompletionContaining: 'SCOUT_42',
+      groupScripts: {
+        'release branch green': [
+          'E2E_SAY(builder)[Scaffold is up on `release/0.23`. {at}scout the CI run is yours.]',
+          `E2E_TOOL(scout)[terminal:echo SCOUT_$((40+2)); until test -f ${sentinel}; do sleep 0.5; done]`,
+          'E2E_SAY(scout)[Build logs are clean: **312 passed**, 0 failed. Ready to tag.]'
+        ].join(' '),
+        'changelog before we ship': 'E2E_FAIL(critic) E2E_SAY(builder)[Changelog reads well. Nothing more from me.]'
+      }
+    },
+    true
+  )
   await waitForAppReady(fixture, 120_000)
   await sizeWindow()
   const page = fixture.page
   const room = 'Builder, Critic, Scout'
   const label = 'Group message'
 
-  await createRoom(page, [['builder', 'Builder'], ['critic', 'Critic'], ['scout', 'Scout']], room)
-  await expect(page.getByRole('textbox', { name: label, exact: true }).filter({ visible: true })).toBeVisible({ timeout: 60_000 })
+  await createRoom(
+    page,
+    [
+      ['builder', 'Builder'],
+      ['critic', 'Critic'],
+      ['scout', 'Scout']
+    ],
+    room
+  )
+  await expect(page.getByRole('textbox', { name: label, exact: true }).filter({ visible: true })).toBeVisible({
+    timeout: 60_000
+  })
   await sizeWindow()
 
   // SCOUT_42 only exists in Scout's tool OUTPUT, so the hold lands on Scout's post-tool completion.
   await send(page, room, label, kickoff)
 
   // Tool still running (sentinel absent): the 2 s poll should show tool + elapsed.
-  await expect.poll(() => fixture!.mock.receivedPrompts.filter(p => p.includes('You are @scout')).length, { timeout: 90_000 }).toBeGreaterThan(0)
+  await expect
+    .poll(() => fixture!.mock.receivedPrompts.filter(p => p.includes('You are @scout')).length, { timeout: 90_000 })
+    .toBeGreaterThan(0)
   await page.waitForTimeout(6000)
   await capture('01-working', label, { phase: 'scout terminal tool running' })
   await shootBotsRow(page, room, label)
 
   fs.writeFileSync(sentinel, 'go')
-  const held = await expect.poll(() => fixture!.mock.heldCompletionCount(), { timeout: 60_000 }).toBe(1).then(() => true, () => false)
+  const held = await expect
+    .poll(() => fixture!.mock.heldCompletionCount(), { timeout: 60_000 })
+    .toBe(1)
+    .then(
+      () => true,
+      () => false
+    )
   await page.waitForTimeout(5000)
   await capture('01b-working-held', label, { phase: 'scout post-tool completion held', heldReached: held })
 
@@ -313,7 +385,10 @@ test('gateway-owned room: working, settled, failure', async () => {
   const failSettled = await waitSettled(page, label, 180_000)
   await capture('03-failure', label, { settled: failSettled })
 
-  const menu = page.getByRole('button', { name: /more|actions|options/i }).filter({ visible: true }).first()
+  const menu = page
+    .getByRole('button', { name: /more|actions|options/i })
+    .filter({ visible: true })
+    .first()
 
   if (await menu.count()) {
     await menu.click().catch(() => undefined)
@@ -328,12 +403,18 @@ test('gateway-owned room: working, settled, failure', async () => {
 })
 
 /** Each chip's member and status (`data-member-status`), and who the visible user messages are by. */
-const roomFacts = () => fixture!.page.evaluate(() => ({
-  chips: [...document.querySelectorAll('[data-member-status]')].filter(el => (el as HTMLElement).offsetParent !== null)
-    .map(el => `${(el as HTMLElement).innerText.replace(/\s+/g, ' ').trim()} [${el.getAttribute('data-member-status')}]`),
-  cycle: (document.querySelector('[data-room-cycle]') as HTMLElement | null)?.innerText ?? null,
-  userAuthors: [...document.querySelectorAll('[data-room-message="user"]')].map(el => (el as HTMLElement).innerText.split('\n')[0])
-}))
+const roomFacts = () =>
+  fixture!.page.evaluate(() => ({
+    chips: [...document.querySelectorAll('[data-member-status]')]
+      .filter(el => (el as HTMLElement).offsetParent !== null)
+      .map(
+        el => `${(el as HTMLElement).innerText.replace(/\s+/g, ' ').trim()} [${el.getAttribute('data-member-status')}]`
+      ),
+    cycle: (document.querySelector('[data-room-cycle]') as HTMLElement | null)?.innerText ?? null,
+    userAuthors: [...document.querySelectorAll('[data-room-message="user"]')].map(
+      el => (el as HTMLElement).innerText.split('\n')[0]
+    )
+  }))
 
 test('gateway-owned room: a failure in one thread stays while another thread works', async () => {
   test.setTimeout(600_000)
@@ -342,23 +423,36 @@ test('gateway-owned room: a failure in one thread stays while another thread wor
   const threadA = 'Quick check before standup: @critic review the plan, @builder confirm the branch.'
   const threadB = 'Separate topic: @scout how long does the nightly build take?'
 
-  fixture = await setupKeyedBackend({
-    groupScripts: {
-      'before standup': 'E2E_FAIL(critic) E2E_SAY(builder)[Branch `release/0.23` is up to date with main.]',
-      'nightly build take': [
-        `E2E_TOOL(scout)[terminal:echo NIGHTLY; until test -f ${sentinel}; do sleep 0.5; done]`,
-        'E2E_SAY(scout)[About 14 minutes end to end.]'
-      ].join(' ')
-    }
-  }, true)
+  fixture = await setupKeyedBackend(
+    {
+      groupScripts: {
+        'before standup': 'E2E_FAIL(critic) E2E_SAY(builder)[Branch `release/0.23` is up to date with main.]',
+        'nightly build take': [
+          `E2E_TOOL(scout)[terminal:echo NIGHTLY; until test -f ${sentinel}; do sleep 0.5; done]`,
+          'E2E_SAY(scout)[About 14 minutes end to end.]'
+        ].join(' ')
+      }
+    },
+    true
+  )
   await waitForAppReady(fixture, 120_000)
   await sizeWindow()
   const page = fixture.page
   const room = 'Builder, Critic, Scout'
   const label = 'Group message'
 
-  await createRoom(page, [['builder', 'Builder'], ['critic', 'Critic'], ['scout', 'Scout']], room)
-  await expect(page.getByRole('textbox', { name: label, exact: true }).filter({ visible: true })).toBeVisible({ timeout: 60_000 })
+  await createRoom(
+    page,
+    [
+      ['builder', 'Builder'],
+      ['critic', 'Critic'],
+      ['scout', 'Scout']
+    ],
+    room
+  )
+  await expect(page.getByRole('textbox', { name: label, exact: true }).filter({ visible: true })).toBeVisible({
+    timeout: 60_000
+  })
   await sizeWindow()
 
   await send(page, room, label, threadA)
@@ -367,11 +461,20 @@ test('gateway-owned room: a failure in one thread stays while another thread wor
 
   // A plain Send starts thread B; Scout's tool holds it open while we look at Critic's chip.
   await send(page, room, label, threadB)
-  await expect.poll(() => fixture!.mock.receivedPrompts.filter(p => p.includes('nightly build')).length, { timeout: 90_000 }).toBeGreaterThan(0)
-  await expect.poll(async () => (await roomFacts()).chips.some(chip => /^scout/i.test(chip) && chip.endsWith('[working]')), { timeout: 60_000 }).toBe(true)
+  await expect
+    .poll(() => fixture!.mock.receivedPrompts.filter(p => p.includes('nightly build')).length, { timeout: 90_000 })
+    .toBeGreaterThan(0)
+  await expect
+    .poll(async () => (await roomFacts()).chips.some(chip => /^scout/i.test(chip) && chip.endsWith('[working]')), {
+      timeout: 60_000
+    })
+    .toBe(true)
   await page.waitForTimeout(3000)
   const during = await roomFacts()
-  await capture('12-thread-b-working-a-failed', label, { phase: 'thread B: scout in terminal; thread A: critic failed', ...during })
+  await capture('12-thread-b-working-a-failed', label, {
+    phase: 'thread B: scout in terminal; thread A: critic failed',
+    ...during
+  })
   probe('two-threads', during)
 
   fs.writeFileSync(sentinel, 'go')
@@ -385,10 +488,16 @@ test('legacy Desktop-driven room: working and settled', async () => {
   allowErrorBanners()
   // group-turn-integrity's shape (no multiplex), plus the provider key: on trees where the
   // gateway always owns rooms, members otherwise fail with "No API key for custom provider".
-  fixture = await setupKeyedBackend({
-    holdFirstCompletionContaining: 'LEGACY_42',
-    groupScripts: { 'review the retry patch': 'E2E_TOOL(programmer)[terminal:echo LEGACY_$((6*7))] E2E_SAY(programmer)[Patch is ready for review: retries now back off **exponentially**.]' }
-  }, false)
+  fixture = await setupKeyedBackend(
+    {
+      holdFirstCompletionContaining: 'LEGACY_42',
+      groupScripts: {
+        'review the retry patch':
+          'E2E_TOOL(programmer)[terminal:echo LEGACY_$((6*7))] E2E_SAY(programmer)[Patch is ready for review: retries now back off **exponentially**.]'
+      }
+    },
+    false
+  )
   await waitForAppReady(fixture, 120_000)
   await sizeWindow()
   const page = fixture.page
@@ -397,13 +506,27 @@ test('legacy Desktop-driven room: working and settled', async () => {
   await page.evaluate(() => {
     const original = WebSocket.prototype.send
 
-    WebSocket.prototype.send = function(data) {
+    WebSocket.prototype.send = function (data) {
       let frame: any = null
 
-      try { frame = JSON.parse(String(data)) } catch { frame = null }
+      try {
+        frame = JSON.parse(String(data))
+      } catch {
+        frame = null
+      }
 
       if (frame?.method === 'groups.capabilities') {
-        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { driver: false, persistent_process: false } }) })))
+        queueMicrotask(() =>
+          this.dispatchEvent(
+            new MessageEvent('message', {
+              data: JSON.stringify({
+                jsonrpc: '2.0',
+                id: frame.id,
+                result: { driver: false, persistent_process: false }
+              })
+            })
+          )
+        )
       } else {
         original.call(this, data)
       }
@@ -412,7 +535,14 @@ test('legacy Desktop-driven room: working and settled', async () => {
   const room = 'Programmer, Reviewer'
   const legacyLabel = `Message ${room}`
 
-  await createRoom(page, [['programmer', 'Programmer'], ['reviewer', 'Reviewer']], room)
+  await createRoom(
+    page,
+    [
+      ['programmer', 'Programmer'],
+      ['reviewer', 'Reviewer']
+    ],
+    room
+  )
   // Trees whose gateway always answers groups.capabilities with a driver build a
   // canonical room here even without multiplexing; record which one appeared.
   const legacy = page.getByRole('textbox', { name: legacyLabel, exact: true }).filter({ visible: true })
@@ -425,7 +555,13 @@ test('legacy Desktop-driven room: working and settled', async () => {
 
   await send(page, room, label, '@programmer can you review the retry patch before lunch?')
 
-  const held = await expect.poll(() => fixture!.mock.heldCompletionCount(), { timeout: 90_000 }).toBe(1).then(() => true, () => false)
+  const held = await expect
+    .poll(() => fixture!.mock.heldCompletionCount(), { timeout: 90_000 })
+    .toBe(1)
+    .then(
+      () => true,
+      () => false
+    )
   await page.waitForTimeout(5000)
   await capture('06-legacy-working', label, { heldReached: held, roomKind })
 

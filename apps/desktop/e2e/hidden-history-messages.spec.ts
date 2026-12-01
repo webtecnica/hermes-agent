@@ -14,16 +14,10 @@ import {
   MOCK_REPLY,
   startMockServer,
   VERIFICATION_STOP_TEXT,
-  VERIFICATION_STOP_TRIGGER,
+  VERIFICATION_STOP_TRIGGER
 } from '../../../tests-js/scripts/mock-server'
 
-import {
-  buildAppEnv,
-  createSandbox,
-  launchDesktop,
-  type MockBackendFixture,
-  waitForAppReady,
-} from './fixtures'
+import { buildAppEnv, createSandbox, launchDesktop, type MockBackendFixture, waitForAppReady } from './fixtures'
 import { RealSessionBuilder } from './real-session-builder'
 import { expect, test } from './test'
 
@@ -36,21 +30,14 @@ async function setupSeededMockBackend(): Promise<MockBackendFixture> {
   const mock = await startMockServer()
   const sandbox = createSandbox('hidden-history')
   writeMockProviderConfig(sandbox.hermesHome, mock.url)
-  fs.appendFileSync(
-    path.join(sandbox.hermesHome, 'config.yaml'),
-    '\ncompression:\n  threshold_tokens: 1\n',
-    'utf8',
-  )
+  fs.appendFileSync(path.join(sandbox.hermesHome, 'config.yaml'), '\ncompression:\n  threshold_tokens: 1\n', 'utf8')
   writeEnvFile(sandbox.hermesHome)
   const builder = await RealSessionBuilder.start(sandbox.hermesHome)
 
   try {
     await builder.createSession({
       title: SESSION_TITLE,
-      turns: [
-        `${VISIBLE_USER_TEXT}${COMPACTION_TRIGGER_PADDING}`,
-        VISIBLE_POST_COMPACTION_TEXT,
-      ],
+      turns: [`${VISIBLE_USER_TEXT}${COMPACTION_TRIGGER_PADDING}`, VISIBLE_POST_COMPACTION_TEXT]
     })
   } finally {
     await builder.close()
@@ -68,7 +55,7 @@ async function setupSeededMockBackend(): Promise<MockBackendFixture> {
       await app.close().catch(() => undefined)
       await mock.close()
       sandbox.cleanup()
-    },
+    }
   }
 }
 
@@ -79,10 +66,7 @@ test('resume hides real context-compaction handoffs', async ({}, testInfo) => {
     const { page } = fixture
     await waitForAppReady(fixture, 120_000)
 
-    const sessionRow = page
-      .locator('[data-slot="sidebar"] button')
-      .filter({ hasText: SESSION_TITLE })
-      .first()
+    const sessionRow = page.locator('[data-slot="sidebar"] button').filter({ hasText: SESSION_TITLE }).first()
 
     await sessionRow.click()
 
@@ -105,7 +89,7 @@ test('live verify-on-stop continuations stay out of the transcript', async ({}, 
   fs.writeFileSync(
     path.join(projectRoot, 'pyproject.toml'),
     '[project]\nname = "e2e-verification-project"\nversion = "0.0.0"\n',
-    'utf8',
+    'utf8'
   )
 
   const mock = await startMockServer({ verificationWritePath: changedFile })
@@ -120,7 +104,7 @@ test('live verify-on-stop continuations stay out of the transcript', async ({}, 
   fs.appendFileSync(
     path.join(sandbox.hermesHome, 'config.yaml'),
     '\nauxiliary:\n  title_generation:\n    enabled: false\n',
-    'utf8',
+    'utf8'
   )
   writeEnvFile(sandbox.hermesHome)
   const { app, page } = await launchDesktop(buildAppEnv(sandbox))
@@ -135,7 +119,7 @@ test('live verify-on-stop continuations stay out of the transcript', async ({}, 
       await app.close().catch(() => undefined)
       await mock.close()
       sandbox.cleanup()
-    },
+    }
   }
 
   try {
@@ -147,10 +131,11 @@ test('live verify-on-stop continuations stay out of the transcript', async ({}, 
 
     const transcript = page.locator('[data-slot="aui_thread-viewport"]')
     await expect(transcript).toContainText(VERIFICATION_STOP_TEXT, { timeout: 60_000 })
-    await expect.poll(
-      () => mock.receivedPrompts.some(prompt => prompt.includes('[System: You edited code in this turn')),
-      { timeout: 30_000 },
-    ).toBe(true)
+    await expect
+      .poll(() => mock.receivedPrompts.some(prompt => prompt.includes('[System: You edited code in this turn')), {
+        timeout: 30_000
+      })
+      .toBe(true)
     expect(fs.existsSync(changedFile), 'The scripted write_file call should edit only the sandbox project').toBe(true)
     await expect(transcript).not.toContainText('[System: You edited code in this turn')
     await page.screenshot({ path: testInfo.outputPath('live-verification-nudge.png') })

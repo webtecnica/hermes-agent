@@ -3,13 +3,8 @@
  * must not make the desktop silently drop the prompt before prompt.submit.
  */
 
-import { test, expect } from './test'
-
-import {
-  type MockBackendFixture,
-  setupMockBackend,
-  waitForAppReady,
-} from './fixtures'
+import { type MockBackendFixture, setupMockBackend, waitForAppReady } from './fixtures'
+import { expect, test } from './test'
 
 const PROMPT = 'E2E route token drift must still submit this prompt.'
 
@@ -38,6 +33,7 @@ test('submits while same-chat search tokens churn during new-session creation', 
   // user chat switch and aborted before prompt.submit.
   await page.evaluate(() => {
     let revision = 0
+
     const interval = window.setInterval(() => {
       const pathname = window.location.hash.slice(1).split(/[?#]/, 1)[0] || '/new'
       window.location.hash = `${pathname}?e2e-route-churn=${revision++}`
@@ -51,19 +47,19 @@ test('submits while same-chat search tokens churn during new-session creation', 
   try {
     await page.keyboard.press('Enter')
 
-    await expect
-      .poll(() => mock.receivedPrompts.includes(PROMPT), { timeout: 60_000 })
-      .toBe(true)
+    await expect.poll(() => mock.receivedPrompts.includes(PROMPT), { timeout: 60_000 }).toBe(true)
 
     await page.waitForFunction(
       prompt => document.querySelector('[data-slot="aui_thread-viewport"]')?.textContent?.includes(prompt) ?? false,
       PROMPT,
-      { timeout: 15_000 },
+      { timeout: 15_000 }
     )
     await page.waitForFunction(
-      () => document.querySelector('[data-slot="aui_thread-viewport"]')?.textContent?.includes('mock inference server') ?? false,
+      () =>
+        document.querySelector('[data-slot="aui_thread-viewport"]')?.textContent?.includes('mock inference server') ??
+        false,
       undefined,
-      { timeout: 60_000 },
+      { timeout: 60_000 }
     )
   } finally {
     await page.evaluate(() => {

@@ -52,7 +52,11 @@ import { assertTranscriptOracle, installDuplicateSampler } from './oracle'
 import { shellQuote } from './process-census'
 import { gate, startScriptedProvider } from './provider'
 
-const nonce = Math.random().toString(36).slice(2, 8).replace(/[^a-z0-9]/g, 'x').padEnd(4, 'q')
+const nonce = Math.random()
+  .toString(36)
+  .slice(2, 8)
+  .replace(/[^a-z0-9]/g, 'x')
+  .padEnd(4, 'q')
 const U = (n: number) => `U${n}-webapp${nonce}`
 const A = (n: number) => `A${n}-webapp${nonce}`
 const AI = (n: number) => `A${n}i-webapp${nonce}`
@@ -339,19 +343,20 @@ test("the Webapp and Electron Desktop answer and stop each other's turns on one 
     desktop = await launchCoreApp(coreAppEnv(sandbox))
     const desktopWs = recordWebSockets(desktop.page)
     await waitForInteractive(desktop.app, desktop.page)
-    expect(backendProcesses(sandbox).map(proc => proc.pid), 'Electron attached to the serving gateway').toEqual([
-      gateway.pid
-    ])
+    expect(
+      backendProcesses(sandbox).map(proc => proc.pid),
+      'Electron attached to the serving gateway'
+    ).toEqual([gateway.pid])
     await desktop.page.evaluate(id => {
       window.location.hash = `#/${encodeURIComponent(id)}`
     }, sessionId)
     await expect.poll(() => currentSessionId(desktop!.page)).toBe(sessionId)
 
     // Electron answers the Webapp's approval: it resolves once and the Webapp's card clears.
-    await expect(approvalRun(desktop.page), `Electron shows the pending approval\n${appLogTail(desktop.app)}`).toHaveCount(
-      1,
-      { timeout: 60_000 }
-    )
+    await expect(
+      approvalRun(desktop.page),
+      `Electron shows the pending approval\n${appLogTail(desktop.app)}`
+    ).toHaveCount(1, { timeout: 60_000 })
     expect(fs.existsSync(victim), 'the gated command waits for the answer').toBe(true)
     await approvalRun(desktop.page).click()
     await expect
@@ -391,10 +396,14 @@ test("the Webapp and Electron Desktop answer and stop each other's turns on one 
     hold.open()
     await expect(stopButton(desktop.page)).toHaveCount(0, { timeout: 30_000 })
     await expect(stopButton(page)).toHaveCount(0, { timeout: 30_000 })
-    expect(provider.completions.find(c => c.marker === U(2))?.finished, 'the held reply never streamed to its end').toBe(
-      false
-    )
-    expect(ws.sent.some(frame => frame.method === 'session.interrupt'), 'the Webapp sent the interrupt').toBe(true)
+    expect(
+      provider.completions.find(c => c.marker === U(2))?.finished,
+      'the held reply never streamed to its end'
+    ).toBe(false)
+    expect(
+      ws.sent.some(frame => frame.method === 'session.interrupt'),
+      'the Webapp sent the interrupt'
+    ).toBe(true)
     expect(desktopWs.sent.some(frame => frame.method === 'session.interrupt')).toBe(false)
     expect(backendProcesses(sandbox).map(proc => proc.pid)).toEqual([gateway.pid])
   } finally {

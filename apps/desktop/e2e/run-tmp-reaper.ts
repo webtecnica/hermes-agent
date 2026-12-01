@@ -35,7 +35,11 @@ function sleepSync(ms: number): void {
  * SIGTERM `pids`, then SIGKILL whatever `stillOurs` still claims after `graceMs`. Re-checking
  * `stillOurs` before every signal keeps a pid recycled mid-wait from ever being touched.
  */
-export function terminateProcesses(pids: Iterable<number>, stillOurs: (pid: number) => boolean, graceMs = 15_000): void {
+export function terminateProcesses(
+  pids: Iterable<number>,
+  stillOurs: (pid: number) => boolean,
+  graceMs = 15_000
+): void {
   const live = new Set(pids)
 
   const signal = (sig: NodeJS.Signals) => {
@@ -54,7 +58,7 @@ export function terminateProcesses(pids: Iterable<number>, stillOurs: (pid: numb
 
   signal('SIGTERM')
 
-  for (const deadline = Date.now() + graceMs; live.size && Date.now() < deadline; ) {
+  for (const deadline = Date.now() + graceMs; live.size && Date.now() < deadline;) {
     sleepSync(100)
 
     for (const pid of [...live]) {

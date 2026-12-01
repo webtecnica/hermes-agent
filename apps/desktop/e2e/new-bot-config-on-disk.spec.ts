@@ -63,7 +63,11 @@ test('a fresh (non-clone) bot gets a runnable model block on disk', async () => 
   await dialog.getByRole('button', { name: 'Advanced' }).click()
 
   // "Fresh profile" = no clone source; the model must be inherited, not cloned.
-  await dialog.getByRole('combobox').filter({ hasText: /default|Fresh profile/ }).first().click()
+  await dialog
+    .getByRole('combobox')
+    .filter({ hasText: /default|Fresh profile/ })
+    .first()
+    .click()
   await page.getByRole('option', { name: 'Fresh profile (bundled skills)' }).click()
   await dialog.getByRole('button', { name: 'Create Bot' }).click()
   await expect(dialog).toBeHidden({ timeout: 60_000 })

@@ -17,13 +17,7 @@ import * as path from 'node:path'
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 import { type MockServer, startMockServer } from '../../../tests-js/scripts/mock-server'
 
-import {
-  buildAppEnv,
-  createSandbox,
-  launchDesktop,
-  type Sandbox,
-  waitForAppReady,
-} from './fixtures'
+import { buildAppEnv, createSandbox, launchDesktop, type Sandbox, waitForAppReady } from './fixtures'
 import { RealSessionBuilder } from './real-session-builder'
 import { type ElectronApplication, expect, type Page, test } from './test'
 
@@ -68,7 +62,7 @@ async function setupSeededDesktop(): Promise<SeededFixture> {
   try {
     await builder.createSession({
       title: SESSION_TITLE,
-      turns: [{ images: [writeImage(sandbox)], text: CAPTION }],
+      turns: [{ images: [writeImage(sandbox)], text: CAPTION }]
     })
   } finally {
     await builder.close()
@@ -85,7 +79,7 @@ async function setupSeededDesktop(): Promise<SeededFixture> {
       await app.close().catch(() => undefined)
       await mock.close()
       sandbox.cleanup()
-    },
+    }
   }
 }
 
@@ -115,7 +109,7 @@ async function openSeededSession(page: Page): Promise<void> {
       return text.includes(expected)
     },
     [CAPTION, SURFACE] as [string, string],
-    { timeout: 30_000 },
+    { timeout: 30_000 }
   )
 }
 
@@ -134,7 +128,7 @@ async function openNewSession(page: Page): Promise<void> {
       return surfaces.length > 0 && !text.includes(expected)
     },
     [CAPTION, SURFACE] as [string, string],
-    { timeout: 15_000 },
+    { timeout: 15_000 }
   )
 }
 

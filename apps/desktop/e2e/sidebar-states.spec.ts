@@ -9,19 +9,16 @@
  * Prerequisite: `pnpm run build` must have been run so dist/ exists.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 
-import {
-  type MockBackendFixture,
-  setupMockBackend,
-  waitForAppReady,
-} from './fixtures'
 import {
   createBackgroundReleaseHandle,
   restartMockServer,
   SIDEBAR_CROSS_TEXTS,
-  SIDEBAR_TEXTS,
+  SIDEBAR_TEXTS
 } from '../../../tests-js/scripts/mock-server'
+
+import { type MockBackendFixture, setupMockBackend, waitForAppReady } from './fixtures'
 
 /** Background-running dot aria-label (from i18n en.ts). */
 const BG_DOT_LABEL = 'Background task running'
@@ -43,29 +40,16 @@ const UNREAD_DOT_LABEL = 'Finished — unread'
 const DISABLE_AUTO_TITLE = 'auxiliary:\n  title_generation:\n    enabled: false'
 
 /** Send a message and wait for the final response to appear. */
-async function sendMessageAndWait(
-  page: Page,
-  trigger: string,
-  finalText: string,
-  timeout = 90_000,
-): Promise<void> {
+async function sendMessageAndWait(page: Page, trigger: string, finalText: string, timeout = 90_000): Promise<void> {
   const composer = page.locator('[contenteditable="true"]').first()
   await composer.waitFor({ state: 'visible', timeout: 10_000 })
   await composer.click()
   await composer.type(trigger, { delay: 20 })
   await page.keyboard.press('Enter')
 
-  await page.waitForFunction(
-    () => (document.body.textContent ?? '').includes('E2E_'),
-    undefined,
-    { timeout: 15_000 },
-  )
+  await page.waitForFunction(() => (document.body.textContent ?? '').includes('E2E_'), undefined, { timeout: 15_000 })
 
-  await page.waitForFunction(
-    (text) => (document.body.textContent ?? '').includes(text),
-    finalText,
-    { timeout },
-  )
+  await page.waitForFunction(text => (document.body.textContent ?? '').includes(text), finalText, { timeout })
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -98,10 +82,10 @@ test.describe('sidebar states — background process and subagent', () => {
     // final answer appeared and the dot is gone afterward.
     try {
       await expect
-        .poll(
-          () => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(),
-          { timeout: 15_000, message: 'background dot should appear' },
-        )
+        .poll(() => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(), {
+          timeout: 15_000,
+          message: 'background dot should appear'
+        })
         .toBeGreaterThan(0)
     } catch {
       // sleep 1 may have finished before we polled — not a failure.
@@ -117,9 +101,8 @@ test.describe('sidebar states — background process and subagent', () => {
     await page.screenshot({ path: 'test-results/bg-dot-gone-after-dismiss.png' })
 
     // The final answer text must be in the transcript.
-    const viewportText = await page
-      .locator('[data-slot="aui_thread-viewport"]')
-      .textContent()
+    const viewportText = await page.locator('[data-slot="aui_thread-viewport"]').textContent()
+
     expect(viewportText).toContain(SIDEBAR_TEXTS.finalText)
   })
 })
@@ -143,7 +126,7 @@ test.describe('sidebar states — subagent and background dot coexist', () => {
     restartMockServer()
     fixture = await setupMockBackend({
       extraConfig: DISABLE_AUTO_TITLE,
-      mockServer: { backgroundReleasePath: bgRelease.path },
+      mockServer: { backgroundReleasePath: bgRelease.path }
     })
     await waitForAppReady(fixture, 120_000)
   })
@@ -165,11 +148,9 @@ test.describe('sidebar states — subagent and background dot coexist', () => {
     await page.keyboard.press('Enter')
 
     // Wait for the user's message to appear.
-    await page.waitForFunction(
-      () => (document.body.textContent ?? '').includes('E2E_SIDEBAR_CROSS'),
-      undefined,
-      { timeout: 15_000 },
-    )
+    await page.waitForFunction(() => (document.body.textContent ?? '').includes('E2E_SIDEBAR_CROSS'), undefined, {
+      timeout: 15_000
+    })
 
     // While the turn is busy the dot-state priority paints the session as
     // "working" ('Session running') — that claim OUTRANKS 'background', so
@@ -177,25 +158,25 @@ test.describe('sidebar states — subagent and background dot coexist', () => {
     // budget. Wait for the turn to END (final text + running dot cleared),
     // then assert the background dot as a stable, sentinel-held state.
     await page.waitForFunction(
-      (text) => (document.body.textContent ?? '').includes(text),
+      text => (document.body.textContent ?? '').includes(text),
       SIDEBAR_CROSS_TEXTS.finalText,
-      { timeout: 90_000 },
+      { timeout: 90_000 }
     )
     await expect
-      .poll(
-        () => page.locator(`[aria-label="${SESSION_RUNNING_DOT_LABEL}"]`).count(),
-        { timeout: 30_000, message: 'session running dot should disappear after turn completes' },
-      )
+      .poll(() => page.locator(`[aria-label="${SESSION_RUNNING_DOT_LABEL}"]`).count(), {
+        timeout: 30_000,
+        message: 'session running dot should disappear after turn completes'
+      })
       .toBe(0)
 
     // The background process is held open by the sentinel, so the bg dot is
     // a stable state — poll only to absorb the event-driven flip landing a
     // tick after the running dot clears.
     await expect
-      .poll(
-        () => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(),
-        { timeout: 30_000, message: 'background dot should be visible after turn completes' },
-      )
+      .poll(() => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(), {
+        timeout: 30_000,
+        message: 'background dot should be visible after turn completes'
+      })
       .toBeGreaterThan(0)
 
     // Evidence: the background dot is visible while the process runs.
@@ -205,10 +186,10 @@ test.describe('sidebar states — subagent and background dot coexist', () => {
     // event-driven, not a fixed sleep.
     bgRelease.release()
     await expect
-      .poll(
-        () => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(),
-        { timeout: 30_000, message: 'background dot should be gone after process exits' },
-      )
+      .poll(() => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(), {
+        timeout: 30_000,
+        message: 'background dot should be gone after process exits'
+      })
       .toBe(0)
   })
 })
@@ -229,7 +210,7 @@ test.describe('sidebar states — cross-session dot transition', () => {
     restartMockServer()
     fixture = await setupMockBackend({
       extraConfig: DISABLE_AUTO_TITLE,
-      mockServer: { backgroundReleasePath: bgRelease.path },
+      mockServer: { backgroundReleasePath: bgRelease.path }
     })
     await waitForAppReady(fixture, 120_000)
   })
@@ -263,15 +244,15 @@ test.describe('sidebar states — cross-session dot transition', () => {
     // alone is not a completion barrier. Wait for the foreground-running state
     // to clear before asserting the background-process state.
     await page.waitForFunction(
-      (text) => (document.body.textContent ?? '').includes(text),
+      text => (document.body.textContent ?? '').includes(text),
       SIDEBAR_CROSS_TEXTS.finalText,
-      { timeout: 90_000 },
+      { timeout: 90_000 }
     )
     await expect
-      .poll(
-        () => page.locator(`[aria-label="${SESSION_RUNNING_DOT_LABEL}"]`).count(),
-        { timeout: 30_000, message: 'session running dot should disappear after turn completes' },
-      )
+      .poll(() => page.locator(`[aria-label="${SESSION_RUNNING_DOT_LABEL}"]`).count(), {
+        timeout: 30_000,
+        message: 'session running dot should disappear after turn completes'
+      })
       .toBe(0)
 
     // The background dot must be visible now: the turn is done but the
@@ -279,10 +260,10 @@ test.describe('sidebar states — cross-session dot transition', () => {
     // than a window we have to catch in time. Poll to absorb the event-driven
     // flip landing a tick after the running dot clears.
     await expect
-      .poll(
-        () => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(),
-        { timeout: 30_000, message: 'background dot should be visible after turn completes' },
-      )
+      .poll(() => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(), {
+        timeout: 30_000,
+        message: 'background dot should be visible after turn completes'
+      })
       .toBeGreaterThan(0)
 
     // Evidence: bg dot visible on session A while its turn is done but the
@@ -297,10 +278,10 @@ test.describe('sidebar states — cross-session dot transition', () => {
     // transition away from "background running".
     bgRelease.release()
     await expect
-      .poll(
-        () => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(),
-        { timeout: 30_000, message: 'background dot should disappear after process finishes' },
-      )
+      .poll(() => page.locator(`[aria-label="${BG_DOT_LABEL}"]`).count(), {
+        timeout: 30_000,
+        message: 'background dot should disappear after process finishes'
+      })
       .toBe(0)
 
     // The original session should show a "finished unread" indicator (green dot)
@@ -308,10 +289,10 @@ test.describe('sidebar states — cross-session dot transition', () => {
     // event-driven transition, so wait for it instead of sampling the DOM right
     // after the running dot disappears.
     await expect
-      .poll(
-        () => page.locator(`[aria-label="${UNREAD_DOT_LABEL}"]`).count(),
-        { timeout: 30_000, message: 'original session should show finished-unread dot' },
-      )
+      .poll(() => page.locator(`[aria-label="${UNREAD_DOT_LABEL}"]`).count(), {
+        timeout: 30_000,
+        message: 'original session should show finished-unread dot'
+      })
       .toBeGreaterThan(0)
 
     // Evidence: the green "finished unread" dot on the original session after

@@ -2,10 +2,11 @@
  * E2E coverage for session compression, which rotates a live backend session.
  */
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
+
+import { MOCK_REPLY, receivedUserTexts, restartMockServer } from '../../../tests-js/scripts/mock-server'
 
 import { type MockBackendFixture, setupMockBackend, waitForAppReady } from './fixtures'
-import { MOCK_REPLY, receivedUserTexts, restartMockServer } from '../../../tests-js/scripts/mock-server'
 
 async function send(page: Page, text: string, delay = 15): Promise<void> {
   const composer = page.locator('[contenteditable="true"]').first()
@@ -63,15 +64,16 @@ test.describe('session compression', () => {
     // for the composer to leave its busy state (no Stop affordance) first.
     await page.waitForFunction(
       expected =>
-        ((document.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').split(expected).length - 1) >= 3,
+        (document.querySelector('[data-slot="aui_thread-viewport"]')?.textContent ?? '').split(expected).length - 1 >=
+        3,
       reply,
       { timeout: 90_000 }
     )
     await expect
-      .poll(
-        () => page.locator('[data-slot="composer-root"] button[aria-label="Stop"]').count(),
-        { timeout: 30_000, message: 'turn should settle before /compress' }
-      )
+      .poll(() => page.locator('[data-slot="composer-root"] button[aria-label="Stop"]').count(), {
+        timeout: 30_000,
+        message: 'turn should settle before /compress'
+      })
       .toBe(0)
 
     // This test covers compression and continuation, not slash completion.

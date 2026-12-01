@@ -42,7 +42,11 @@ import {
 import { assertTranscriptOracle, installDuplicateSampler } from './oracle'
 import { startScriptedProvider } from './provider'
 
-const nonce = Math.random().toString(36).slice(2, 8).replace(/[^a-z0-9]/g, 'x').padEnd(4, 'q')
+const nonce = Math.random()
+  .toString(36)
+  .slice(2, 8)
+  .replace(/[^a-z0-9]/g, 'x')
+  .padEnd(4, 'q')
 const U = (n: number) => `U${n}-attach${nonce}`
 const A = (n: number) => `A${n}-attach${nonce}`
 
@@ -51,7 +55,9 @@ const PACKAGED_EXE = process.env.HERMES_E2E_PACKAGED_EXE || ''
 
 function gatewayState(sandbox: CoreSandbox): Record<string, any> {
   try {
-    return JSON.parse(fs.readFileSync(path.join(sandbox.hermesHome, 'gateway_state.json'), 'utf8').replace(/^\uFEFF/, ''))
+    return JSON.parse(
+      fs.readFileSync(path.join(sandbox.hermesHome, 'gateway_state.json'), 'utf8').replace(/^\uFEFF/, '')
+    )
   } catch {
     return {}
   }
@@ -124,9 +130,10 @@ test(`Desktop${PACKAGED_EXE ? ' (packaged)' : ''} attaches to the gateway alread
 
   try {
     const gateway = await startGatewayFirst(sandbox)
-    expect(backendProcesses(sandbox).map(p => p.pid), 'only the pre-started gateway runs before Desktop opens').toEqual([
-      gateway.pid
-    ])
+    expect(
+      backendProcesses(sandbox).map(p => p.pid),
+      'only the pre-started gateway runs before Desktop opens'
+    ).toEqual([gateway.pid])
 
     let sessionId = ''
 
@@ -152,9 +159,10 @@ test(`Desktop${PACKAGED_EXE ? ' (packaged)' : ''} attaches to the gateway alread
           /^http:\/\/(127\.0\.0\.1|\[::1\]):\d+\/?$/
         )
         expect(Number(state.pid), 'gateway_state.json still names the pre-started gateway').toBe(gateway.pid)
-        expect(backendProcesses(sandbox).map(p => p.pid), `launch ${launch} attached, never spawned a second gateway`).toEqual([
-          gateway.pid
-        ])
+        expect(
+          backendProcesses(sandbox).map(p => p.pid),
+          `launch ${launch} attached, never spawned a second gateway`
+        ).toEqual([gateway.pid])
 
         if (launch === 1) {
           provider.script(U(1), [{ text: [`${A(1)} `, 'served ', 'by ', 'the ', 'running ', 'gateway'] }])
@@ -196,7 +204,10 @@ test(`Desktop${PACKAGED_EXE ? ' (packaged)' : ''} attaches to the gateway alread
         await app.close()
         live = null
         await expect
-          .poll(() => alive(electronPid), { timeout: 60_000, message: `Electron main (pid ${electronPid}) exits on quit #${launch}` })
+          .poll(() => alive(electronPid), {
+            timeout: 60_000,
+            message: `Electron main (pid ${electronPid}) exits on quit #${launch}`
+          })
           .toBe(false)
         expect(alive(gateway.pid), `the gateway Desktop attached to outlives quit #${launch}`).toBe(true)
         expect(backendProcesses(sandbox).map(p => p.pid)).toEqual([gateway.pid])

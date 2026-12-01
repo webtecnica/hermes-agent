@@ -43,10 +43,12 @@ test.skipIf(process.platform !== 'linux')(
   "the packaged app's crash handler is not a Desktop main process",
   async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'update census '))
+
     const facts = {
       hermesHome: path.join(root, 'home', '.hermes'),
       checkout: path.join(root, 'checkout')
     } as InstallFacts
+
     fs.mkdirSync(releaseDir(facts), { recursive: true })
     const exe = path.join(releaseDir(facts), 'Hermes')
     const handlerExe = path.join(releaseDir(facts), 'chrome_crashpad_handler')

@@ -111,9 +111,11 @@ test("the condensed fleet menu lists the active gateway's default on both sides 
         .poll(
           async () => {
             const menu = await openMenu(page)
+
             const atRestLocal = await menu
               .locator('[data-slot="profile-dropdown-gateway"][data-connection-id="local"]')
               .count()
+
             await page.keyboard.press('Escape')
 
             return atRestLocal

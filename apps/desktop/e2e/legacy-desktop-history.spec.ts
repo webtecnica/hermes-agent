@@ -27,14 +27,23 @@ test('pre-cutover Desktop conversations remain visible and open across profiles'
   const root = path.resolve(import.meta.dirname, '../../..')
   const env = buildAppEnv(sandbox, { HERMES_DESKTOP_PYTHON: python, TIRITH_ENABLED: 'false' })
   const multiplex = process.env.E2E_MULTIPLEX === '1'
-  writeMockProviderConfig(sandbox.hermesHome, mock.url, undefined, multiplex ? 'gateway:\n  multiplex_profiles: true\n' : undefined)
+  writeMockProviderConfig(
+    sandbox.hermesHome,
+    mock.url,
+    undefined,
+    multiplex ? 'gateway:\n  multiplex_profiles: true\n' : undefined
+  )
   writeEnvFile(sandbox.hermesHome)
   const named = path.join(sandbox.hermesHome, 'profiles', 'developer')
   fs.mkdirSync(named, { recursive: true })
   writeMockProviderConfig(named, mock.url)
   writeEnvFile(named)
 
-  const seed = spawnSync(python, ['-c', `
+  const seed = spawnSync(
+    python,
+    [
+      '-c',
+      `
 import json, os, sys
 from pathlib import Path
 from persistence.conversation.messages import NewMessage
@@ -52,15 +61,29 @@ def seed(home, rows, profile):
 home = Path(os.environ['HERMES_HOME'])
 seed(home, json.loads(sys.argv[1]), 'default')
 seed(home / 'profiles' / 'developer', [{'id': sys.argv[2], 'source': 'desktop', 'userId': None}], 'developer')
-`, JSON.stringify(ROWS), NAMED_ROW], { cwd: root, env: { ...env, PYTHONPATH: root }, encoding: 'utf8' })
+`,
+      JSON.stringify(ROWS),
+      NAMED_ROW
+    ],
+    { cwd: root, env: { ...env, PYTHONPATH: root }, encoding: 'utf8' }
+  )
 
   expect(seed.status, seed.stderr).toBe(0)
 
   // One cron job in each profile's own store, for the all-profiles cron list.
-  for (const [home, name] of [[sandbox.hermesHome, 'default-job'], [named, 'developer-job']]) {
-    const job = spawnSync(python, ['-c', 'import sys\nfrom cron.jobs import create_job\ncreate_job("e2e", "every 1h", name=sys.argv[1])', name], {
-      cwd: root, env: { ...env, HERMES_HOME: home, PYTHONPATH: root }, encoding: 'utf8'
-    })
+  for (const [home, name] of [
+    [sandbox.hermesHome, 'default-job'],
+    [named, 'developer-job']
+  ]) {
+    const job = spawnSync(
+      python,
+      ['-c', 'import sys\nfrom cron.jobs import create_job\ncreate_job("e2e", "every 1h", name=sys.argv[1])', name],
+      {
+        cwd: root,
+        env: { ...env, HERMES_HOME: home, PYTHONPATH: root },
+        encoding: 'utf8'
+      }
+    )
 
     expect(job.status, job.stderr).toBe(0)
   }
@@ -123,22 +146,42 @@ seed(home / 'profiles' / 'developer', [{'id': sys.argv[2], 'source': 'desktop', 
         const cronNames = (r: any) => (Array.isArray(r) ? r : []).map((job: any) => `${job.profile}:${job.name}`).sort()
 
         // The cross-profile lists the sidebar and Sessions view read, through main's transport.
-        const sidebarAll = '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=40&cron_limit=5&messaging_limit=5'
+        const sidebarAll =
+          '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=40&cron_limit=5&messaging_limit=5'
 
         const reads: [string, Record<string, unknown>, (r: any) => unknown][] = [
-          ['sidebar:default', { path: '/api/profiles/sessions/sidebar?recents_profile=default&recents_limit=40&cron_limit=5&messaging_limit=5' }, sessionIds],
-          ['sidebar:developer', { path: '/api/profiles/sessions/sidebar?recents_profile=developer&recents_limit=40&cron_limit=5&messaging_limit=5' }, sessionIds],
+          [
+            'sidebar:default',
+            {
+              path: '/api/profiles/sessions/sidebar?recents_profile=default&recents_limit=40&cron_limit=5&messaging_limit=5'
+            },
+            sessionIds
+          ],
+          [
+            'sidebar:developer',
+            {
+              path: '/api/profiles/sessions/sidebar?recents_profile=developer&recents_limit=40&cron_limit=5&messaging_limit=5'
+            },
+            sessionIds
+          ],
           ['sidebar:all', { path: sidebarAll }, sessionIds],
           ['sessions:all', { path: `/api/profiles/sessions?${q}&profile=all` }, sessionIds],
           ['sidebar:all:registry', { path: sidebarAll, ...registry }, sessionIds],
           // The all-profiles Projects view and PR badges: which profiles' sessions each read covers.
           ['projects:all', { path: '/api/profiles/projects/tree?preview_limit=10' }, previewProfiles],
-          ['projects:all:registry', { path: '/api/profiles/projects/tree?preview_limit=10', ...registry }, previewProfiles],
+          [
+            'projects:all:registry',
+            { path: '/api/profiles/projects/tree?preview_limit=10', ...registry },
+            previewProfiles
+          ],
           // The all-profiles cron list, on both routes.
           ['cron:all', { path: '/api/cron/jobs?profile=all' }, cronNames],
           ['cron:all:registry', { path: '/api/cron/jobs?profile=all', ...registry }, cronNames],
-          ['prs:all', { path: '/api/profiles/sessions/pull-requests', method: 'POST', body: { ids: ['legacy-desktop-anon'] } },
-            (r: any) => ({ scanned: r?.scanned ?? null })]
+          [
+            'prs:all',
+            { path: '/api/profiles/sessions/pull-requests', method: 'POST', body: { ids: ['legacy-desktop-anon'] } },
+            (r: any) => ({ scanned: r?.scanned ?? null })
+          ]
         ]
 
         for (const [name, request, shape] of reads) {
@@ -149,12 +192,17 @@ seed(home / 'profiles' / 'developer', [{'id': sys.argv[2], 'source': 'desktop', 
       })
       console.log('API_PROBES: ' + JSON.stringify(probes))
 
-      await expect(sidebar.getByText(/Retained legacy-/).first()).toBeVisible({ timeout: 30_000 }).catch(() => undefined)
+      await expect(sidebar.getByText(/Retained legacy-/).first())
+        .toBeVisible({ timeout: 30_000 })
+        .catch(() => undefined)
       await page.screenshot({ path: path.join(evidence, 'sidebar.png') })
 
       for (const row of [...ROWS, { id: NAMED_ROW }]) {
         if (row.id === NAMED_ROW) {
-          await page.getByRole('button', { name: /developer/ }).first().click()
+          await page
+            .getByRole('button', { name: /developer/ })
+            .first()
+            .click()
         }
 
         const entry = sidebar.getByText('Retained ' + row.id, { exact: true })
@@ -169,11 +217,15 @@ seed(home / 'profiles' / 'developer', [{'id': sys.argv[2], 'source': 'desktop', 
         await entry.click()
         const answer = page.locator('[data-slot="aui_thread-viewport"]').getByText('Historical answer ' + row.id)
         const failure = page.getByText("Couldn't open this session")
-        await expect(answer.or(failure).first()).toBeVisible({ timeout: 45_000 }).catch(() => undefined)
+        await expect(answer.or(failure).first())
+          .toBeVisible({ timeout: 45_000 })
+          .catch(() => undefined)
         results[row.id].opened = await answer.isVisible()
 
         if (!results[row.id].opened) {
-          results[row.id].error = (await page.locator('body').innerText()).match(/Couldn't open this session\s*\n?\s*(\S+)/)?.[1] ?? 'no transcript'
+          results[row.id].error =
+            (await page.locator('body').innerText()).match(/Couldn't open this session\s*\n?\s*(\S+)/)?.[1] ??
+            'no transcript'
         }
 
         await page.screenshot({ path: path.join(evidence, `open-${row.id}.png`) })
@@ -197,11 +249,17 @@ seed(home / 'profiles' / 'developer', [{'id': sys.argv[2], 'source': 'desktop', 
       }
 
       const rail = page.locator('[data-slot="profile-rail"]')
-      await rail.getByRole('button', { name: /^Switch to / }).first().click()
+      await rail
+        .getByRole('button', { name: /^Switch to / })
+        .first()
+        .click()
       await rail.getByRole('button', { name: 'Show all profiles' }).first().click()
       views.all = await listedIn([...ROWS.map(r => r.id), NAMED_ROW])
       await page.screenshot({ path: path.join(evidence, 'view-all.png') })
-      await rail.getByRole('button', { name: /^Switch to / }).first().click()
+      await rail
+        .getByRole('button', { name: /^Switch to / })
+        .first()
+        .click()
       views.default = await listedIn(ROWS.map(r => r.id))
       await page.screenshot({ path: path.join(evidence, 'view-default.png') })
 
@@ -244,13 +302,19 @@ seed(home / 'profiles' / 'developer', [{'id': sys.argv[2], 'source': 'desktop', 
 
       // Opening a row resumes it; every one, Nous-stamped included, must be continuable.
       const desktopLog = path.join(sandbox.hermesHome, 'logs', 'desktop.log')
-      resumeFailures = fs.existsSync(desktopLog) ? (fs.readFileSync(desktopLog, 'utf8').match(/Resume failed/g) ?? []).length : -1
+      resumeFailures = fs.existsSync(desktopLog)
+        ? (fs.readFileSync(desktopLog, 'utf8').match(/Resume failed/g) ?? []).length
+        : -1
       console.log('LEGACY_DESKTOP_RESUME_FAILURES: ' + resumeFailures)
     }
   } finally {
     await app?.close().catch(() => undefined)
     await mock.close()
-    spawnSync(python, ['-c', `
+    spawnSync(
+      python,
+      [
+        '-c',
+        `
 import psutil,sys,os
 home=os.path.realpath(sys.argv[1])
 owned=[]
@@ -264,7 +328,11 @@ _,alive=psutil.wait_procs(owned,timeout=5)
 for p in alive:
     try:p.kill()
     except psutil.NoSuchProcess:pass
-`, sandbox.hermesHome], { encoding: 'utf8', env: process.env })
+`,
+        sandbox.hermesHome
+      ],
+      { encoding: 'utf8', env: process.env }
+    )
     sandbox.cleanup()
   }
 
@@ -280,7 +348,9 @@ for p in alive:
   expect.soft(probes['cron:all:registry'], 'cron:all:registry').toEqual(everyJob)
   expect.soft(probes['bots:hide'], 'bots:hide').toEqual({ ok: true })
   expect.soft(probes['sessions:all'], 'sessions:all').toEqual({ ids: everyRow, errors: [] })
-  expect.soft(probes['sidebar:default'], 'sidebar:default').toEqual({ ids: ROWS.map(r => `default:${r.id}`).sort(), errors: [] })
+  expect
+    .soft(probes['sidebar:default'], 'sidebar:default')
+    .toEqual({ ids: ROWS.map(r => `default:${r.id}`).sort(), errors: [] })
   expect.soft(probes['sidebar:developer'], 'sidebar:developer').toEqual({ ids: [`developer:${NAMED_ROW}`], errors: [] })
 
   for (const row of [...ROWS, { id: NAMED_ROW }]) {

@@ -247,9 +247,9 @@ test('transcript oracle holds across every transition', async () => {
       await expect(row).toBeVisible({ timeout: 60_000 })
       await row.click()
       // The tab is named by its title; its status dot carries the draft state.
-      await expect(
-        page.getByRole('tab', { exact: true, name: 'P2', selected: true }).getByLabel(/Draft/)
-      ).toBeVisible({ timeout: 60_000 })
+      await expect(page.getByRole('tab', { exact: true, name: 'P2', selected: true }).getByLabel(/Draft/)).toBeVisible({
+        timeout: 60_000
+      })
       provider.script(U(9), [{ text: words(A(9), 'profile', 'two', 'first') }])
       await send(page, `${U(9)} on p2`, 'Enter', ws)
       await finished(U(9))

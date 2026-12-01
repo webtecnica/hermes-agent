@@ -39,17 +39,20 @@ export interface VisualSnapshotOptions {
  * screenshot ensures the viewport is always the expected size.
  */
 async function forceFixedSize(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, { width, height }) => {
-    const win = BrowserWindow.getAllWindows()[0]
+  await app.evaluate(
+    ({ BrowserWindow }, { width, height }) => {
+      const win = BrowserWindow.getAllWindows()[0]
 
-    if (win) {
-      win.unmaximize()
-      // setMinimumSize must be ≤ the target, otherwise setSize is clamped.
-      win.setMinimumSize(width, height)
-      win.setSize(width, height, false)
-      win.setBounds({ x: 0, y: 0, width, height })
-    }
-  }, { width: VISUAL_WINDOW_WIDTH, height: VISUAL_WINDOW_HEIGHT })
+      if (win) {
+        win.unmaximize()
+        // setMinimumSize must be ≤ the target, otherwise setSize is clamped.
+        win.setMinimumSize(width, height)
+        win.setSize(width, height, false)
+        win.setBounds({ x: 0, y: 0, width, height })
+      }
+    },
+    { width: VISUAL_WINDOW_WIDTH, height: VISUAL_WINDOW_HEIGHT }
+  )
 }
 
 /**
@@ -59,10 +62,7 @@ async function forceFixedSize(app: ElectronApplication): Promise<void> {
  * If it differs, the test logs a soft warning but does NOT fail — the diff
  * images are still generated for CI to surface.
  */
-export async function expectVisualSnapshot(
-  page: Page,
-  options: VisualSnapshotOptions,
-): Promise<void> {
+export async function expectVisualSnapshot(page: Page, options: VisualSnapshotOptions): Promise<void> {
   const { name, fullPage = false, timeout = 30_000, app } = options
 
   // Force the window to a fixed size right before the screenshot so it's
@@ -86,16 +86,19 @@ export async function expectVisualSnapshot(
     // Also write to the output dir so CI artifacts include the screenshot.
     fs.writeFileSync(info.outputPath(`${outputName}-actual.png`), actual)
     console.log(`[visual-baseline] updated ${baselinePath}`)
+
     return
   }
 
   if (!fs.existsSync(baselinePath)) {
     fs.writeFileSync(info.outputPath(`${outputName}-actual.png`), actual)
     console.log(`[visual-diff] ${name ?? '(unnamed)'} — no baseline available`)
+
     return
   }
 
   const expected = fs.readFileSync(baselinePath)
+
   const comparison = await app.evaluate(
     ({ nativeImage }, images) => {
       const actualImage = nativeImage.createFromBuffer(Buffer.from(images.actual, 'base64'))
@@ -123,15 +126,16 @@ export async function expectVisualSnapshot(
           mismatched++
           diffPixels[i + 2] = 255
         }
+
         diffPixels[i + 3] = 255
       }
 
       return {
         mismatchRatio: mismatched / (actualPixels.length / 4),
-        diff: nativeImage.createFromBitmap(diffPixels, actualSize).toPNG().toString('base64'),
+        diff: nativeImage.createFromBitmap(diffPixels, actualSize).toPNG().toString('base64')
       }
     },
-    { actual: actual.toString('base64'), expected: expected.toString('base64') },
+    { actual: actual.toString('base64'), expected: expected.toString('base64') }
   )
 
   // Always write the actual screenshot to the output dir so CI artifacts
@@ -144,7 +148,5 @@ export async function expectVisualSnapshot(
 
   fs.writeFileSync(info.outputPath(`${outputName}-expected.png`), expected)
   fs.writeFileSync(info.outputPath(`${outputName}-diff.png`), Buffer.from(comparison.diff, 'base64'))
-  console.log(
-    `[visual-diff] ${name ?? '(unnamed)'} — ${(comparison.mismatchRatio * 100).toFixed(2)}% of pixels differ`,
-  )
+  console.log(`[visual-diff] ${name ?? '(unnamed)'} — ${(comparison.mismatchRatio * 100).toFixed(2)}% of pixels differ`)
 }

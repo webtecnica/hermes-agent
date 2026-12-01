@@ -31,7 +31,11 @@ function dialReviewer(page: Page) {
   return page.evaluate(async () => {
     const conn = await (window as any).hermesDesktop.getConnectionFor({ connectionId: 'local', profile: 'reviewer' })
 
-    return { baseUrl: String(conn?.baseUrl ?? ''), mode: String(conn?.mode ?? ''), profile: String(conn?.profile ?? '') }
+    return {
+      baseUrl: String(conn?.baseUrl ?? ''),
+      mode: String(conn?.mode ?? ''),
+      profile: String(conn?.profile ?? '')
+    }
   })
 }
 

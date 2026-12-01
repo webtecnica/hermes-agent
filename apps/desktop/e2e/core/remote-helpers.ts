@@ -49,7 +49,9 @@ function python(): string {
     }
   }
 
-  throw new Error(`no selected E2E Python or checkout venv under ${REPO_ROOT} (source ./activate in an isolated HERMES_HOME)`)
+  throw new Error(
+    `no selected E2E Python or checkout venv under ${REPO_ROOT} (source ./activate in an isolated HERMES_HOME)`
+  )
 }
 
 async function waitReady(url: string, token: string, child: ChildProcess, log: string[]): Promise<void> {

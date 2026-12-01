@@ -50,7 +50,6 @@ const U = (n: number) => `U${n}-${nonce}`
 const A = (n: number) => `A${n}-${nonce}`
 const TOOL_TAG = `core-orphan-${nonce}`
 
-
 test('boot handshake, supervised respawn, and zero orphans on quit', async () => {
   const provider = await startScriptedProvider()
   const sandbox = createCoreSandbox('boot')
@@ -165,7 +164,10 @@ test('boot handshake, supervised respawn, and zero orphans on quit', async () =>
           { timeout: 60_000, message: 'no Electron process survives quit' }
         )
         .toEqual([])
-      expect(backendProcesses(sandbox).map(p => p.pid), 'the same gateway keeps serving after quit').toEqual([gateway!.pid])
+      expect(
+        backendProcesses(sandbox).map(p => p.pid),
+        'the same gateway keeps serving after quit'
+      ).toEqual([gateway!.pid])
       expect(seen.size, `backend pids ever seen: ${describeSeen()}`).toBe(2)
       hold.open()
 
@@ -183,7 +185,6 @@ test('boot handshake, supervised respawn, and zero orphans on quit', async () =>
         )
         .toEqual([])
     })
-
   } finally {
     clearInterval(census)
 
@@ -261,7 +262,10 @@ test('relaunching the same home: one gateway across every boot, transcript intac
             { timeout: 60_000, message: `no Electron process survives quit #${launch}` }
           )
           .toEqual([])
-        expect(backendProcesses(sandbox).map(p => p.pid), `gateway outlives quit #${launch}`).toEqual([gatewayPid])
+        expect(
+          backendProcesses(sandbox).map(p => p.pid),
+          `gateway outlives quit #${launch}`
+        ).toEqual([gatewayPid])
       })
     }
 

@@ -175,8 +175,9 @@ function summarizeFrame(text: string): string {
       const replay = Array.isArray(r.events)
         ? ` replay=[${r.events
             .filter((e: { type?: string }) => !/delta$/.test(String(e.type)))
-            .map((e: { seq?: number; type?: string; payload?: { running?: unknown } }) =>
-              `${e.seq}:${e.type}${e.payload && 'running' in e.payload ? `(running=${e.payload.running})` : ''}`
+            .map(
+              (e: { seq?: number; type?: string; payload?: { running?: unknown } }) =>
+                `${e.seq}:${e.type}${e.payload && 'running' in e.payload ? `(running=${e.payload.running})` : ''}`
             )
             .join(' ')}]`
         : ''
@@ -339,7 +340,9 @@ test('socket drop mid-turn: the finished reply shows once on reconnect, and a fo
       await dump(page, 'a-while-disconnected', { stop: await stopButton(page).count() })
       const acceptedBefore = proxy.accepted()
       proxy.unblock()
-      await expect.poll(() => proxy.accepted(), { timeout: 90_000, message: 'renderer redialled' }).toBeGreaterThan(acceptedBefore)
+      await expect
+        .poll(() => proxy.accepted(), { timeout: 90_000, message: 'renderer redialled' })
+        .toBeGreaterThan(acceptedBefore)
       await expect(viewport(page)).toContainText('END2', { timeout: 60_000 })
       await dump(page, 'a-after-reconnect', { stop: await stopButton(page).count() })
       session.expectUserMarkers.push(U(2))
@@ -359,7 +362,9 @@ test('socket drop mid-turn: the finished reply shows once on reconnect, and a fo
       const acceptedBefore = proxy.accepted()
       proxy.block()
       proxy.unblock()
-      await expect.poll(() => proxy.accepted(), { timeout: 90_000, message: 'renderer redialled' }).toBeGreaterThan(acceptedBefore)
+      await expect
+        .poll(() => proxy.accepted(), { timeout: 90_000, message: 'renderer redialled' })
+        .toBeGreaterThan(acceptedBefore)
       // Queue (Control+Enter) behind the still-running turn: admitted, not dropped, not hung.
       await send(page, `${U(4)} follow`, 'Control+Enter', ws)
       await dump(page, 'b-queued', { stop: await stopButton(page).count() })
@@ -420,10 +425,12 @@ test('gateway SIGKILL mid-turn: the lost turn is offered for Discard, and a foll
         })
         .toBe(1)
       await waitForInteractive(app, page)
-      await expect(lostDiscard(page)).toBeVisible({ timeout: 90_000 }).catch(async error => {
-        await dump(page, 'c-no-lost-card', { stop: await stopButton(page).count(), sent: ws.sent.slice(-30) })
-        throw error
-      })
+      await expect(lostDiscard(page))
+        .toBeVisible({ timeout: 90_000 })
+        .catch(async error => {
+          await dump(page, 'c-no-lost-card', { stop: await stopButton(page).count(), sent: ws.sent.slice(-30) })
+          throw error
+        })
       await expect(lostCard(page)).toHaveCount(1)
       await expect(queueHeader(page)).toHaveText(/1 Queued — paused/)
       await dump(page, 'c-lost-card', { stop: await stopButton(page).count() })
@@ -439,7 +446,10 @@ test('gateway SIGKILL mid-turn: the lost turn is offered for Discard, and a foll
       await expect(queueHeader(page)).toHaveText(/2 Queued — paused/, { timeout: 30_000 })
       await expect(lostDiscard(page)).toBeVisible()
       await expect(stopButton(page)).toHaveCount(0)
-      expect(provider.completions.some(c => c.marker === U(3)), 'the follow-up never ran ahead of the lost turn').toBe(false)
+      expect(
+        provider.completions.some(c => c.marker === U(3)),
+        'the follow-up never ran ahead of the lost turn'
+      ).toBe(false)
       await dump(page, 'c-followup-queued')
 
       await lostDiscard(page).click()

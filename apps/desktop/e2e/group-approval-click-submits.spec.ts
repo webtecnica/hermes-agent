@@ -15,7 +15,10 @@ const ROOM = 'Programmer, Reviewer'
 let fixture: MockBackendFixture | null = null
 
 async function openBots(page: MockBackendFixture['page']): Promise<void> {
-  const tab = page.getByRole('button', { name: 'Bots', exact: true }).or(page.getByRole('tab', { name: 'Bots', exact: true })).first()
+  const tab = page
+    .getByRole('button', { name: 'Bots', exact: true })
+    .or(page.getByRole('tab', { name: 'Bots', exact: true }))
+    .first()
   await tab.click()
   await expect(page.getByRole('button', { name: 'New bot or group chat' })).toBeVisible()
 }
@@ -109,7 +112,10 @@ test('clicking an approval choice in a group room submits it (#91706)', async ()
     await expect(card).toBeVisible({ timeout: 5_000 })
   }).toPass({ timeout: 90_000 })
   await expect(once).toBeVisible()
-  console.log('APPROVAL CARD: visible; responds so far =', await page.evaluate(() => (window as any).__approvalResponds.length))
+  console.log(
+    'APPROVAL CARD: visible; responds so far =',
+    await page.evaluate(() => (window as any).__approvalResponds.length)
+  )
   await page.screenshot({ path: test.info().outputPath('approval-card.png') })
 
   await once.click()

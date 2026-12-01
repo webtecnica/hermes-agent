@@ -150,10 +150,12 @@ test('a removed saved gateway stays removed after relaunch with a stale connecti
   const keeper = await startFakeGateway('keeper')
   const sandbox = createSandbox('gw-removal')
   const v1File = path.join(sandbox.userDataDir, 'connection.json')
+
   const staleV1 = JSON.stringify({
     mode: 'remote',
     remote: { url: old.url, authMode: 'token', token: { encoding: 'plain', value: 'old' } }
   })
+
   fs.writeFileSync(v1File, staleV1, { mode: 0o600 })
   fs.writeFileSync(
     path.join(sandbox.userDataDir, 'connections.json'),

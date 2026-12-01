@@ -37,12 +37,10 @@ export function expectNoSymptom(known: string | undefined, symptom: boolean, wha
       throw error
     }
 
-    test
-      .info()
-      .annotations.push({
-        type: 'known-bug',
-        description: `${known} [observed: ${what}${detail ? ` — ${detail.slice(0, 200)}` : ''}]`
-      })
+    test.info().annotations.push({
+      type: 'known-bug',
+      description: `${known} [observed: ${what}${detail ? ` — ${detail.slice(0, 200)}` : ''}]`
+    })
     test.fail(true, known)
 
     throw error

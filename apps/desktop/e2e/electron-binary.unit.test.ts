@@ -18,7 +18,7 @@ describe('electronDistCandidates', () => {
     // workspace, where pnpm links it.
     expect(electronDistCandidates([desktop, repo], 'linux')).toEqual([
       path.join(desktop, 'node_modules', 'electron', 'dist', 'electron'),
-      path.join(repo, 'node_modules', 'electron', 'dist', 'electron'),
+      path.join(repo, 'node_modules', 'electron', 'dist', 'electron')
     ])
   })
 

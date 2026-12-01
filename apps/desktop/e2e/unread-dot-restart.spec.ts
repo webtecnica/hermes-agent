@@ -28,14 +28,9 @@
 import { expect, type Page, test } from '@playwright/test'
 import { type ElectronApplication } from '@playwright/test'
 
-import {
-  buildAppEnv,
-  launchDesktop,
-  type MockBackendFixture,
-  setupMockBackend,
-  waitForAppReady,
-} from './fixtures'
 import { restartMockServer } from '../../../tests-js/scripts/mock-server'
+
+import { buildAppEnv, launchDesktop, type MockBackendFixture, setupMockBackend, waitForAppReady } from './fixtures'
 
 /** Finished-unread dot aria-label (from i18n en.ts). */
 const UNREAD_DOT_LABEL = 'Finished — unread'
@@ -68,7 +63,7 @@ test.describe('unread dot survives app restart', () => {
   test.beforeAll(async () => {
     restartMockServer()
     fixture = await setupMockBackend({
-      mockServer: { holdFirstStreamForPrompt: HELD_PROMPT },
+      mockServer: { holdFirstStreamForPrompt: HELD_PROMPT }
     })
     app = fixture.app
     page = fixture.page
@@ -112,7 +107,7 @@ test.describe('unread dot survives app restart', () => {
     await page.waitForFunction(
       () => (document.body.textContent ?? '').includes('Hello from the mock inference server'),
       undefined,
-      { timeout: 30_000 },
+      { timeout: 30_000 }
     )
 
     // ── 3. Release A's stream → background finish paints A's dot ──────
@@ -121,7 +116,7 @@ test.describe('unread dot survives app restart', () => {
     await expect
       .poll(() => unreadDots(page).count(), {
         timeout: 30_000,
-        message: 'green unread dot should appear after the background finish',
+        message: 'green unread dot should appear after the background finish'
       })
       .toBeGreaterThan(0)
 
@@ -133,21 +128,18 @@ test.describe('unread dot survives app restart', () => {
     await expect
       .poll(() => unreadDots(page).count(), {
         timeout: 60_000,
-        message: 'green unread dot should be rebuilt from persisted state after restart',
+        message: 'green unread dot should be rebuilt from persisted state after restart'
       })
       .toBeGreaterThan(0)
 
     // ── 5. Open session A — the dot clears ─────────────────────────────
     // The dot sits inside A's sidebar row button; click that row.
-    await unreadDots(page)
-      .first()
-      .locator('xpath=ancestor::button[1]')
-      .click()
+    await unreadDots(page).first().locator('xpath=ancestor::button[1]').click()
 
     await expect
       .poll(() => unreadDots(page).count(), {
         timeout: 15_000,
-        message: 'opening the session should clear its unread dot',
+        message: 'opening the session should clear its unread dot'
       })
       .toBe(0)
 

@@ -302,15 +302,15 @@ export function backendProcesses(sandbox: CoreSandbox): ProcInfo[] {
   // The local backend is the gateway `hermes gateway ensure` attached to or started
   // (`hermes_cli.main [--profile X] gateway run --quiet`); `serve` covers a pool backend.
   const serve = sandboxProcesses(sandbox).filter(
-    proc => (/ serve( |$)/.test(proc.cmdline) || / gateway run( |$)/.test(proc.cmdline))
-      && !/electron/i.test(proc.cmdline.split(' ')[0])
+    proc =>
+      (/ serve( |$)/.test(proc.cmdline) || / gateway run( |$)/.test(proc.cmdline)) &&
+      !/electron/i.test(proc.cmdline.split(' ')[0])
   )
 
   const pids = new Set(serve.map(proc => proc.pid))
 
   return serve.filter(proc => !pids.has(proc.ppid))
 }
-
 
 /**
  * `hermes gateway stop` for the sandbox profile, run with the backend's own
@@ -325,7 +325,11 @@ export function stopSandboxGateway(
 ): { code: number | null; output: string } {
   const [backend] = backendProcesses(sandbox)
   // argv[0], unquoted (a Windows command line quotes a path with spaces).
-  const python = /^"([^"]+)"|^(\S+)/.exec(backend?.cmdline ?? '')?.slice(1).find(Boolean) || 'python3'
+  const python =
+    /^"([^"]+)"|^(\S+)/
+      .exec(backend?.cmdline ?? '')
+      ?.slice(1)
+      .find(Boolean) || 'python3'
 
   const args = ['-m', 'hermes_cli.main', 'gateway', 'stop', ...(interrupt ? ['--yes'] : [])]
 

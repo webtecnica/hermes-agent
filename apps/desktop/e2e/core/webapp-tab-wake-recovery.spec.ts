@@ -25,7 +25,11 @@ import {
 } from './harness'
 import { gate, startScriptedProvider } from './provider'
 
-const nonce = Math.random().toString(36).slice(2, 8).replace(/[^a-z0-9]/g, 'x').padEnd(4, 'q')
+const nonce = Math.random()
+  .toString(36)
+  .slice(2, 8)
+  .replace(/[^a-z0-9]/g, 'x')
+  .padEnd(4, 'q')
 const U = (n: number) => `U${n}-wake${nonce}`
 const A = (n: number) => `A${n}-wake${nonce}`
 

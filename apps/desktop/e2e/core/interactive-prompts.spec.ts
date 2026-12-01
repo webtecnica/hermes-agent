@@ -102,9 +102,13 @@ test('clarify and approval prompts round-trip exactly once', async () => {
 
       // Switching away must not settle a question whose tool is still waiting.
       const waitingSession = await currentSessionId(page)
-      await page.evaluate(() => { window.location.hash = '#/' })
+      await page.evaluate(() => {
+        window.location.hash = '#/'
+      })
       await expect.poll(() => currentSessionId(page)).toBe('')
-      await page.evaluate(id => { window.location.hash = `#/${id}` }, waitingSession)
+      await page.evaluate(id => {
+        window.location.hash = `#/${id}`
+      }, waitingSession)
       await expect.poll(() => currentSessionId(page)).toBe(waitingSession)
       await expect(openForms).toHaveCount(1)
       await expect(viewport(page).getByText(question)).toHaveCount(1)

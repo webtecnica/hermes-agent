@@ -20,7 +20,10 @@ const ROOM = 'Programmer, Reviewer'
 let fixture: MockBackendFixture | null = null
 
 async function openBots(page: MockBackendFixture['page']): Promise<void> {
-  const tab = page.getByRole('button', { name: 'Bots', exact: true }).or(page.getByRole('tab', { name: 'Bots', exact: true })).first()
+  const tab = page
+    .getByRole('button', { name: 'Bots', exact: true })
+    .or(page.getByRole('tab', { name: 'Bots', exact: true }))
+    .first()
   await tab.click()
   await expect(page.getByRole('button', { name: 'New bot or group chat' })).toBeVisible()
 }
@@ -80,7 +83,9 @@ test('a member whose backend fails the turn is reported at once, not read as bus
 
   await groupComposer.fill(`@programmer ${PROVIDER_FAILURE_TRIGGER}`)
   await groupComposer.press('Enter')
-  await expect.poll(() => fixture!.mock.receivedPrompts.some(p => p.includes(PROVIDER_FAILURE_TRIGGER)), { timeout: 60_000 }).toBe(true)
+  await expect
+    .poll(() => fixture!.mock.receivedPrompts.some(p => p.includes(PROVIDER_FAILURE_TRIGGER)), { timeout: 60_000 })
+    .toBe(true)
 
   // The gateway has failed the turn; the room must say so within the base
   // turn timeout instead of extending the deadline on the retained snapshot.
@@ -138,7 +143,10 @@ test('a member that fails after pre-tool text is reported, and that text is not 
   const room = await page.evaluate(name => {
     const rooms = JSON.parse(localStorage.getItem('hermes.plugin.hermes-bots.group-chats') || '{}')
 
-    return { log: (rooms[name]?.log || []).map((entry: { text?: string }) => entry.text || ''), stranded: Object.keys(rooms[name]?.stranded || {}) }
+    return {
+      log: (rooms[name]?.log || []).map((entry: { text?: string }) => entry.text || ''),
+      stranded: Object.keys(rooms[name]?.stranded || {})
+    }
   }, ROOM)
 
   expect(room.log.some((text: string) => text.includes(TOOL_THEN_FAILURE_TEXT))).toBe(false)

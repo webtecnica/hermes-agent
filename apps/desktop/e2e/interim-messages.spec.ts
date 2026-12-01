@@ -39,12 +39,9 @@
 
 import { expect, type Page, test } from '@playwright/test'
 
-import {
-  type MockBackendFixture,
-  setupMockBackend,
-  waitForAppReady,
-} from './fixtures'
 import { INTERIM_TEXTS, restartMockServer } from '../../../tests-js/scripts/mock-server'
+
+import { type MockBackendFixture, setupMockBackend, waitForAppReady } from './fixtures'
 
 // ─── Helpers ──────────────────────────────────────────────────────────
 
@@ -76,18 +73,16 @@ async function sendInterimMessage(page: Page): Promise<void> {
   await page.keyboard.press('Enter')
 
   // Wait for the user's trigger message to appear.
-  await page.waitForFunction(
-    () => (document.body.textContent ?? '').includes('E2E_INTERIM_TRIGGER'),
-    undefined,
-    { timeout: 15_000 },
-  )
+  await page.waitForFunction(() => (document.body.textContent ?? '').includes('E2E_INTERIM_TRIGGER'), undefined, {
+    timeout: 15_000
+  })
 
   // Wait for the agent's FINAL response (last turn). This means
   // message.complete has fired and the transcript is settled.
   await page.waitForFunction(
-    (finalText) => (document.body.textContent ?? '').includes(finalText),
+    finalText => (document.body.textContent ?? '').includes(finalText),
     INTERIM_TEXTS.finalText,
-    { timeout: 90_000 },
+    { timeout: 90_000 }
   )
 
   // Give the renderer a moment to settle any final state updates
@@ -106,50 +101,41 @@ async function sendInterimMessage(page: Page): Promise<void> {
  * scoping the DOM walk to the viewport cleanly excludes them.
  */
 async function countTranscriptMessagesContaining(page: Page, text: string): Promise<number> {
-  return page.evaluate(
-    (search) => {
-      const viewport = document.querySelector('[data-slot="aui_thread-viewport"]')
+  return page.evaluate(search => {
+    const viewport = document.querySelector('[data-slot="aui_thread-viewport"]')
 
-      if (!viewport) {
-        return 0
+    if (!viewport) {
+      return 0
+    }
+
+    let count = 0
+
+    const walker = document.createTreeWalker(viewport, NodeFilter.SHOW_ELEMENT, {
+      acceptNode: node => {
+        const el = node as HTMLElement
+        const directText = el.textContent ?? ''
+
+        if (!directText.includes(search)) {
+          return NodeFilter.FILTER_SKIP
+        }
+
+        // Only count leaf-ish elements to avoid double-counting.
+        const hasChildWithText = Array.from(el.children).some(child => (child.textContent ?? '').includes(search))
+
+        if (hasChildWithText) {
+          return NodeFilter.FILTER_SKIP
+        }
+
+        return NodeFilter.FILTER_ACCEPT
       }
+    })
 
-      let count = 0
+    while (walker.nextNode()) {
+      count++
+    }
 
-      const walker = document.createTreeWalker(
-        viewport,
-        NodeFilter.SHOW_ELEMENT,
-        {
-          acceptNode: (node) => {
-            const el = node as HTMLElement
-            const directText = el.textContent ?? ''
-
-            if (!directText.includes(search)) {
-              return NodeFilter.FILTER_SKIP
-            }
-
-            // Only count leaf-ish elements to avoid double-counting.
-            const hasChildWithText = Array.from(el.children).some(
-              (child) => (child.textContent ?? '').includes(search),
-            )
-
-            if (hasChildWithText) {
-              return NodeFilter.FILTER_SKIP
-            }
-
-            return NodeFilter.FILTER_ACCEPT
-          },
-        },
-      )
-
-      while (walker.nextNode()) {
-        count++
-      }
-
-      return count
-    },
-    text,
-  )
+    return count
+  }, text)
 }
 
 /** Count assistant message roots in the settled transcript. */
@@ -157,9 +143,7 @@ async function countAssistantMessageRoots(page: Page): Promise<number> {
   return page.evaluate(() => {
     const viewport = document.querySelector('[data-slot="aui_thread-viewport"]')
 
-    return viewport
-      ? viewport.querySelectorAll('[data-slot="aui_assistant-message-root"]').length
-      : 0
+    return viewport ? viewport.querySelectorAll('[data-slot="aui_assistant-message-root"]').length : 0
   })
 }
 
@@ -191,19 +175,19 @@ test.describe('interim assistant messages — flag ON (default)', () => {
     // still carries all of them.)
     for (const interimText of INTERIM_TEXTS.interims) {
       await expect
-        .poll(
-          () => countTranscriptMessagesContaining(page, interimText),
-          { timeout: 15_000, message: `interim text "${interimText}" should be visible` },
-        )
+        .poll(() => countTranscriptMessagesContaining(page, interimText), {
+          timeout: 15_000,
+          message: `interim text "${interimText}" should be visible`
+        })
         .toBeGreaterThanOrEqual(1)
     }
 
     // The final text must also be visible.
     await expect
-      .poll(
-        () => countTranscriptMessagesContaining(page, INTERIM_TEXTS.finalText),
-        { timeout: 15_000, message: 'final text should be visible' },
-      )
+      .poll(() => countTranscriptMessagesContaining(page, INTERIM_TEXTS.finalText), {
+        timeout: 15_000,
+        message: 'final text should be visible'
+      })
       .toBeGreaterThanOrEqual(1)
 
     // No duplicates: the reconcile must CONVERGE (replace the sealed live
@@ -226,7 +210,7 @@ test.describe('interim assistant messages — flag OFF', () => {
     restartMockServer()
     fixture = await setupMockBackend({
       extraDisplayConfig: '  interim_assistant_messages: false',
-      extraConfig: DISABLE_AUTO_TITLE,
+      extraConfig: DISABLE_AUTO_TITLE
     })
     await waitForAppReady(fixture, 120_000)
   })
@@ -241,10 +225,10 @@ test.describe('interim assistant messages — flag OFF', () => {
 
     // The final text must be visible.
     await expect
-      .poll(
-        () => countTranscriptMessagesContaining(page, INTERIM_TEXTS.finalText),
-        { timeout: 15_000, message: 'final text should be visible' },
-      )
+      .poll(() => countTranscriptMessagesContaining(page, INTERIM_TEXTS.finalText), {
+        timeout: 15_000,
+        message: 'final text should be visible'
+      })
       .toBeGreaterThanOrEqual(1)
 
     // With the flag off, the tui_gateway never installs
@@ -256,19 +240,19 @@ test.describe('interim assistant messages — flag OFF', () => {
     // rows — exactly what a resume of this session would show. Pin that
     // converged shape: ONE assistant message root for the whole turn…
     await expect
-      .poll(
-        () => countAssistantMessageRoots(page),
-        { timeout: 15_000, message: 'the settled turn should render as one assistant message' },
-      )
+      .poll(() => countAssistantMessageRoots(page), {
+        timeout: 15_000,
+        message: 'the settled turn should render as one assistant message'
+      })
       .toBe(1)
 
     // …containing every commentary text and the final text exactly once.
     for (const text of [...INTERIM_TEXTS.interims, INTERIM_TEXTS.finalText]) {
       await expect
-        .poll(
-          () => countTranscriptMessagesContaining(page, text),
-          { timeout: 15_000, message: `"${text}" should appear exactly once in the converged turn` },
-        )
+        .poll(() => countTranscriptMessagesContaining(page, text), {
+          timeout: 15_000,
+          message: `"${text}" should appear exactly once in the converged turn`
+        })
         .toBe(1)
     }
   })
