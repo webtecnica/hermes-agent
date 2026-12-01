@@ -33,7 +33,10 @@ pre-commit:
 
     - name: lint desktop app
       root: apps/desktop/
-      glob: "*.{js,ts,tsx}"
+      # `**/` so the hook reaches e2e/ (and every other subdirectory): a bare
+      # `*.{js,ts,tsx}` matched only files at the package root, because a glob
+      # never crosses a directory here.
+      glob: "**/*.{js,ts,tsx}"
       run: "{just} eslint {staged_files}"
 
     - name: lint tui
