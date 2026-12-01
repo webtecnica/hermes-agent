@@ -149,6 +149,13 @@ NOT_REGULAR_SENTINEL = "__hermes_not_regular__"
 # signal that ``_probe_regular_file`` carries in ``exit 1`` travels in-band.
 MISSING_SENTINEL = "__hermes_missing__"
 
+# Echoed by the size probe when the path is a regular file this process may not
+# read (EACCES). ``[ -f ]`` is only a stat, so it answers yes for a root-owned 0600
+# file; the ``<`` redirection is the first thing that learns about the denial and
+# the probe discards its stderr (a merged-stderr transport must not leak
+# diagnostics into the size segment) — so the state has to travel in-band.
+UNREADABLE_SENTINEL = "__hermes_unreadable__"
+
 _READ_SENTINEL_PREFIX = "__HERMES_RF_"
 _WRITE_SENTINEL_PREFIX = "__HERMES_WF_"
 _BYTES_SENTINEL_PREFIX = "__HERMES_RB_"
@@ -670,9 +677,10 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             f"Cannot read '{path}': not a regular file (directory, dangling symlink, "
             "FIFO, socket, or device). Reading it could block indefinitely."))
 
-    def _probe_regular_file(self, path: str) -> tuple[int, str]:
+    def _probe_regular_file(self, path: str) -> tuple[Optional[int], str]:
         """Byte size of a REGULAR file: ``(file_size, status)`` with status ``"ok"``,
-        ``"missing"``, ``"not_regular"``, ``"bad_size"`` (unparseable ``wc``),
+        ``"missing"``, ``"not_regular"``, ``"permission_denied"`` (regular file, EACCES —
+        size stays ``None``: unknown is not ``0``), ``"bad_size"`` (unparseable ``wc``),
         ``"env_unavailable"``, or the named working-directory error when the exec
         wrapper itself failed (``_env_unavailable_error`` surfaces it verbatim).
         ``wc -c <`` on a writer-less FIFO/socket//dev/zero blocks forever and a
@@ -684,8 +692,13 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # A missing path ECHOES its sentinel: a non-zero exit with no sentinel means the shell itself did
         # not run (container still starting, removed out-of-band, transport down) — not a missing file.
         # Reporting that as "File not found" made the model trust a false negative for the whole session.
+        # ``[ -r ]`` is the readability arm: without it this branch has no case for
+        # "regular file this process cannot open", so EACCES lands in the empty-stdout
+        # slot that means "transport down". Size is only asked of a file we may read.
         stat_result = self._exec(
-            f"if [ -f {arg} ]; then wc -c < {arg} 2>/dev/null; "
+            f"if [ -f {arg} ]; then "
+            f"if [ -r {arg} ]; then wc -c < {arg} 2>/dev/null; "
+            f"else echo {UNREADABLE_SENTINEL}; fi; "
             f"elif [ -e {arg} ] || [ -L {arg} ]; then echo {NOT_REGULAR_SENTINEL}; "
             f"else echo {MISSING_SENTINEL}; fi")
         stat_output = _strip_terminal_fence_leaks(stat_result.stdout).strip()
@@ -693,6 +706,9 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return 0, "missing"
         if stat_output == NOT_REGULAR_SENTINEL:
             return 0, "not_regular"
+        if stat_output == UNREADABLE_SENTINEL:
+            # A terminal state, not a transport one: retrying cannot grant the bit.
+            return None, "permission_denied"
         if stat_result.exit_code != 0:
             return 0, stat_result.cwd_error or "env_unavailable"
         try:
@@ -700,7 +716,16 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         except ValueError:
             return 0, "bad_size"
 
+    def _permission_denied_error(self, path: str) -> ReadResult:
+        """Terminal refusal for a path that exists and is regular but cannot be opened by
+        this process (EACCES). Names the cause instead of inviting a retry, and leaves
+        ``file_size`` ``None`` so ``to_dict`` OMITS the key: the size was never measured,
+        and a fabricated ``0`` reads as "empty file" to a caller that can branch on it."""
+        return ReadResult(error=f"Cannot read '{path}': permission denied.", file_size=None)
+
     def _env_unavailable_error(self, path: str, status: str = "env_unavailable") -> ReadResult:
+        if status == "permission_denied":
+            return self._permission_denied_error(path)
         if status != "env_unavailable":
             return ReadResult(error=status)
         return ReadResult(error=(f"Terminal environment unavailable: could not stat {path} "
@@ -876,6 +901,8 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
                 return self._read_file_missing(path, offset, limit)
             if marker == NOT_REGULAR_SENTINEL:
                 return self._not_regular_error(path)
+            if marker == UNREADABLE_SENTINEL:
+                return self._permission_denied_error(path)
             logger.debug(
                 "read_file: compound probe reply for %s has no sentinel "
                 "(exit %s, %d chars); falling back to sequential probes",
@@ -1053,7 +1080,9 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         1000 bytes, the ``sed | cut`` page, ``wc -l``, whether the last byte is a
         newline, then the base64 and page pipeline statuses. Probes run only inside
         ``[ -f ]`` (stat-not-open, like ``_probe_regular_file``) so a FIFO/device never
-        reaches ``head``/``sed``. A missing path echoes ``MISSING_SENTINEL`` (a compound
+        reaches ``head``/``sed``, and a regular file this process may not read answers
+        with ``UNREADABLE_SENTINEL`` instead, so an EACCES cannot come back as an empty
+        page. A missing path echoes ``MISSING_SENTINEL`` (a compound
         command only reports its last status). Every stage silences stderr: the local
         backend merges stderr into stdout and a stray diagnostic would land inside a
         segment. The byte clamp is ``4 * max_line_length + 1``; see ``_read_file_sequential``."""
@@ -1061,13 +1090,14 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         mark = f"echo {sentinel}"
         return (
             f"if [ -f {arg} ]; then "
+            f"if [ ! -r {arg} ]; then echo {UNREADABLE_SENTINEL}; else "
             f"wc -c < {arg} 2>/dev/null; {mark}; "
             f"head -c 1000 {arg} 2>/dev/null | base64 2>/dev/null; __hs=$?; {mark}; "
             f"sed -n '{offset},{end_line}p' {arg} 2>/dev/null"
             f" | cut -b1-{line_clamp_bytes} 2>/dev/null; __hr=$?; {mark}; "
             f"wc -l < {arg} 2>/dev/null; {mark}; "
             f"tail -c 1 {arg} 2>/dev/null | wc -l; {mark}; "
-            f'echo "$__hs $__hr"; '
+            f'echo "$__hs $__hr"; fi; '
             f"elif [ -e {arg} ] || [ -L {arg} ]; then echo {NOT_REGULAR_SENTINEL}; "
             f"else echo {MISSING_SENTINEL}; fi")
 
@@ -1709,6 +1739,10 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         exists_probe = probe.stdout
         if probe.cwd_error:
             return SearchResult(error=probe.cwd_error)
+        if "unreadable" in exists_probe:
+            # Named, terminal refusal: a search root the process may not open is not a
+            # transport failure, so the "Retry shortly" branch below must not claim it.
+            return SearchResult(error=f"Permission denied: {path}")
         if "exists" not in exists_probe and "not_found" not in exists_probe:
             return SearchResult(error=(f"Terminal environment unavailable: could not stat {path} "
                                        "(the sandbox may still be starting or was removed). Retry shortly."))

@@ -801,12 +801,19 @@ class SearchMixin:
         return out
 
     def _path_exists_probe(self, path: str) -> ExecuteResult:
-        """Existence probe; stdout contains "exists" or "not_found" (or the probe's
-        ``cwd_error`` when the exec wrapper itself failed)."""
+        """Existence AND readability probe; stdout contains "exists", "not_found" or
+        "unreadable" (or the probe's ``cwd_error`` when the exec wrapper itself failed).
+        ``-r`` is what every search root needs before traversal: without it a root the
+        process may not open (a directory without ``r``, a file without ``r``) reaches
+        the backend and its EACCES comes back as "the sandbox may still be starting"."""
         if self._native_read_enabled():
             full = path if os.path.isabs(path) else os.path.join(getattr(self.env, "cwd", None) or self.cwd, path)
-            return ExecuteResult(stdout="exists" if os.path.exists(full) else "not_found")
-        return self._exec(f"test -e {self._escape_shell_arg(path)} && echo exists || echo not_found")
+            if not os.path.exists(full):
+                return ExecuteResult(stdout="not_found")
+            return ExecuteResult(stdout="exists" if os.access(full, os.R_OK) else "unreadable")
+        arg = self._escape_shell_arg(path)
+        return self._exec(f"if [ ! -e {arg} ]; then echo not_found; "
+                          f"elif [ -r {arg} ]; then echo exists; else echo unreadable; fi")
 
     def _dispatch_search(self, pattern: str, path: str, target: str,
                          file_glob: Optional[str], limit: int, offset: int,
