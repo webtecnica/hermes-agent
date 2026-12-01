@@ -102,6 +102,17 @@ _MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
 _MESSAGE_UID_BACKFILL_CHUNK = 2000
 _MESSAGE_UID_BACKFILL_BUDGET_S = 1.0
 
+# Data-backfill progress, tracked separately from schema_version. The chain never advances
+# schema_version on a runtime without FTS5 ("claiming current would lie"), so the
+# ``current_version < N`` gates alone re-ran these data backfills on EVERY writable open of such a
+# store. Each marker records that its backfill already ran for this store and is written in the same
+# transaction as the backfill it covers (#162255). The v16 orphan arm also records the highest
+# sessions.rowid it covered, so a later pass could never claim rows written after it.
+_DELEGATE_ORPHAN_BACKFILL_DONE = "delegate_orphan_backfill"
+_DELEGATE_ORPHAN_BACKFILL_HIGH_WATER = "delegate_orphan_backfill_high_water"
+_GATEWAY_METADATA_BACKFILL_DONE = "gateway_metadata_backfill"
+_SESSION_MODEL_USAGE_SEED_DONE = "session_model_usage_seed"
+
 
 def _holder_cmdline(pid: int) -> str:
     argv = _read_proc_argv(pid)
@@ -1209,7 +1220,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     # inline backfill first would only burn startup time and WAL space before v23 throws the work away —
     # and its inline INSERT shape no longer matches the current external-content FTS_SQL anyway. Kept
     # only for source archaeology; unreachable while SCHEMA_VERSION >= 23.
-    if current_version < 16:
+    if current_version < 16 and _meta_row(cursor, _DELEGATE_ORPHAN_BACKFILL_DONE) is None:
         # v16: tag delegate subagent rows so pickers stay clean after parent deletes orphan them.
         with _best_effort_backfill(16):
             cursor.execute(
@@ -1219,6 +1230,13 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                 f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
                 f"AND {_ephemeral_child_sql('sessions')}"
             )
+            # The second UPDATE is a one-time heuristic over rows that predate v16. On a runtime
+            # without FTS5 the chain cannot stamp schema_version, so this block used to re-run on
+            # every writable open: it then tagged ordinary chats written after the first pass, and
+            # `_delegate_from` hides a row from every session picker while no later pass removes
+            # `__orphaned__`. Bound the heuristic to the sessions rows that existed when it first
+            # ran (highest rowid now, recorded with the done marker in this same transaction).
+            high_water = cursor.execute("SELECT COALESCE(MAX(rowid), 0) FROM sessions").fetchone()[0]
             cursor.execute(
                 "UPDATE sessions SET model_config = json_set("
                 "COALESCE(model_config, '{}'), '$._delegate_from', '__orphaned__') WHERE parent_session_id IS NULL "
@@ -1227,18 +1245,28 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                 "AND title IS NULL AND message_count <= 25 AND EXISTS (SELECT 1 FROM messages m "
                 "            WHERE m.session_id = sessions.id AND m.role = 'tool') "
                 "AND NOT EXISTS (SELECT 1 FROM sessions ch "
-                "                WHERE ch.parent_session_id = sessions.id)"
+                "                WHERE ch.parent_session_id = sessions.id) "
+                "AND sessions.rowid <= ?",
+                (high_water,),
             )
-    if current_version < 18:
+            holder.set_meta(_DELEGATE_ORPHAN_BACKFILL_HIGH_WATER, str(high_water), cursor=cursor)
+            holder.set_meta(_DELEGATE_ORPHAN_BACKFILL_DONE, "1", cursor=cursor)
+    if current_version < 18 and _meta_row(cursor, _GATEWAY_METADATA_BACKFILL_DONE) is None:
         # v18: best-effort gateway metadata backfill from sessions.json.
         # Backfill display_name / origin_json / expiry_finalized from sessions.json so pre-migration
         # gateway sessions are discoverable from state.db without the JSON index. See #9006.
+        # Marked done even when sessions.json is absent, exactly like the version stamp the FTS path
+        # writes after this block: the backfill is a one-time catch-up, not a watcher.
         with _best_effort_backfill(18, swallow=Exception):
             _backfill_gateway_metadata_from_sessions_json(holder, cursor)
-    if current_version < 20:
+            holder.set_meta(_GATEWAY_METADATA_BACKFILL_DONE, "1", cursor=cursor)
+    if current_version < 20 and _meta_row(cursor, _SESSION_MODEL_USAGE_SEED_DONE) is None:
         # v20: seed session_model_usage from sessions aggregates (OR IGNORE: newer rows win).
+        # OR IGNORE compares the whole PK including the billing route, so a re-run after the session
+        # switched provider wrote a second whole-session row; the marker keeps it a one-time seed.
         with _best_effort_backfill(20):
             cursor.execute(_SESSION_MODEL_USAGE_V20_SEED_SQL)
+            holder.set_meta(_SESSION_MODEL_USAGE_SEED_DONE, "1", cursor=cursor)
     if current_version < 22:
         _migrate_v22_session_model_usage(holder, cursor)
     # v23: FTS storage redesign (external-content tables). OPT-IN, NOT AUTOMATIC: the
