@@ -87,13 +87,40 @@ def _merge_in_order(
     return [merged[i] for i in range(total)]
 
 
+def _has_secret_in_url(url: str) -> bool:
+    """True when *url* carries a Hermes-shaped secret in a part where one can plausibly hide.
+
+    Userinfo, query and fragment keep the full ``_PREFIX_RE`` rule: a key there is a credential
+    wherever it appears, so any match refuses the call. Host and path are public navigation data
+    (news slugs such as ``sk-hynix-...`` merely start with a key prefix), so a match there only
+    counts when the matched token is opaque -- a 16+ character alphanumeric run mixing case or
+    digits, the shape of ``sk-proj-...``/``ghp_...``. Trade-off: a path token whose body is all
+    lowercase (or all uppercase, or all digits) is not refused; query, fragment and userinfo are.
+    Percent-encoded forms are unquoted and re-checked.
+    """
+    from agent.redact import _PREFIX_RE, _is_opaque_prefixed_token
+    from urllib.parse import unquote, urlsplit
+
+    for candidate in (url, unquote(url)):
+        try:
+            parts = urlsplit(candidate)
+        except ValueError:  # unparsable authority: fall back to the strict whole-URL rule
+            if _PREFIX_RE.search(candidate):
+                return True
+            continue
+        for component in (parts.username, parts.password, parts.query, parts.fragment):
+            if component and _PREFIX_RE.search(component):
+                return True
+        for component in (parts.hostname or "", parts.path):
+            if any(_is_opaque_prefixed_token(m.group(1)) for m in _PREFIX_RE.finditer(component)):
+                return True
+    return False
+
+
 def _validate_extract_urls(urls: list[Any]):
     """Normalize model-supplied items and block URLs carrying secrets (percent-encoded forms are unquoted
     and checked too). Returns ``(normalized_urls, normalized_indices, invalid_urls, blocked_json)``;
     ``blocked_json`` is a whole-call refusal (exfiltration prevention) or None."""
-    from agent.redact import _PREFIX_RE
-    from urllib.parse import unquote
-
     normalized_urls, normalized_indices, invalid_urls = [], [], {}
     for index, item in enumerate(urls):
         _url = _web_extract_url(item)
@@ -101,7 +128,7 @@ def _validate_extract_urls(urls: list[Any]):
             invalid_urls[index] = _result_entry("", _INVALID_ITEM_ERROR.format(index))
             continue
         normalized_url = normalize_url_for_request(_url)
-        if any(_PREFIX_RE.search(c) for c in (_url, unquote(_url), normalized_url, unquote(normalized_url))):
+        if _has_secret_in_url(_url) or _has_secret_in_url(normalized_url):
             return _refuse_all(
                 "Blocked: URL contains what appears to be an API key or token. "
                 "Secrets must not be sent in URLs."

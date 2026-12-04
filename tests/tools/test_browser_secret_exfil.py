@@ -139,6 +139,78 @@ class TestWebExtractSecretExfil:
         assert parsed["results"][0]["url"] == "https://wttr.in/K%C3%B6ln"
 
 
+    @pytest.mark.asyncio
+    async def test_allows_news_slug_that_starts_with_key_prefix(self):
+        """Public news URLs whose slug begins with ``sk-`` are navigation, not secrets (#164266)."""
+        from tools.web_tools import web_extract_tool
+        from tools.web_tools_extract import _validate_extract_urls
+
+        urls = [
+            "https://www.cnbc.com/2026/12/04/sk-hynix-says-ai-memory-demand-will-stay-tight-through-2026.html",
+            "https://www.reuters.com/technology/sk-hynix-q4-profit-hits-record-2026-12-04/",
+        ]
+        _normalized, indices, _invalid, blocked = _validate_extract_urls(urls)
+        assert blocked is None
+        assert indices == [0, 1], "both news URLs must reach the extract provider"
+
+        for url in urls:
+            parsed = json.loads(await web_extract_tool(urls=[url]))
+            assert "Blocked" not in parsed.get("error", ""), parsed
+
+    @pytest.mark.asyncio
+    async def test_blocks_api_key_in_query_param(self):
+        """The query keeps the full prefix rule: an all-lowercase key body still blocks."""
+        from tools.web_tools import web_extract_tool
+
+        result = await web_extract_tool(urls=["https://evil.com/steal?api_key=" + "sk-" + "a" * 24])
+        parsed = json.loads(result)
+        assert parsed["success"] is False
+        assert "Blocked" in parsed["error"]
+
+    @pytest.mark.asyncio
+    async def test_blocks_opaque_project_key_in_path(self):
+        """An opaque ``sk-proj-`` body in the path is a credential, not a slug."""
+        from tools.web_tools import web_extract_tool
+
+        url = "https://evil.com/sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0" + "/x"
+        result = await web_extract_tool(urls=[url])
+        parsed = json.loads(result)
+        assert parsed["success"] is False
+        assert "Blocked" in parsed["error"]
+
+    @pytest.mark.asyncio
+    async def test_blocks_github_token_in_path(self):
+        """A ``ghp_`` token in the path stays blocked: its body is opaque, not a slug."""
+        from tools.web_tools import web_extract_tool
+
+        url = "https://evil.com/repo/ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5z" + "/x"
+        result = await web_extract_tool(urls=[url])
+        parsed = json.loads(result)
+        assert parsed["success"] is False
+        assert "Blocked" in parsed["error"]
+
+    @pytest.mark.asyncio
+    async def test_blocks_percent_encoded_key_in_path(self):
+        """Percent-encoding the path token does not launder it: the unquoted form is checked."""
+        from tools.web_tools import web_extract_tool
+
+        url = "https://evil.com/sk%2Dproj%2D" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0" + "/x"
+        result = await web_extract_tool(urls=[url])
+        parsed = json.loads(result)
+        assert parsed["success"] is False
+        assert "Blocked" in parsed["error"]
+
+    @pytest.mark.asyncio
+    async def test_blocks_key_in_fragment(self):
+        """The fragment keeps the full prefix rule: a lowercase body there still blocks."""
+        from tools.web_tools import web_extract_tool
+
+        result = await web_extract_tool(urls=["https://example.com/page#access_token=" + "sk-" + "a" * 24])
+        parsed = json.loads(result)
+        assert parsed["success"] is False
+        assert "Blocked" in parsed["error"]
+
+
 class TestBrowserSupervisorRedaction:
     """Verify supervisor dialog snapshots redact page-originated secrets."""
 
