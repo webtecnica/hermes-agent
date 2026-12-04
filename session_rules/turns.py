@@ -578,22 +578,66 @@ def _has_compressed_summary_metadata(message: Any) -> bool:
     return isinstance(message, dict) and bool(message.get(COMPRESSED_SUMMARY_METADATA_KEY))
 
 
+# User-role rows Hermes synthesises. One registry for every "is this a human turn?"
+# predicate: the compressor's verbatim builder and the compression anchor scans used to
+# keep separate copies, and they drifted on MAX_ITERATIONS_SUMMARY_REQUEST (#164202).
+_SYNTHETIC_USER_ROW_EXACT_TEXTS = frozenset({
+    COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
+    MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
+    _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
+    _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
+    _LENGTH_CONTINUATION_OUTPUT_LIMIT,
+})
+_SYNTHETIC_USER_ROW_PREFIXES = (
+    _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, TODO_INJECTION_HEADER + "\n", _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+)
+# The verbatim user section has always treated these openers as scaffolding too. Kept as a
+# display-only superset: widening the persistence-facing predicate would reclassify e.g. a
+# malformed "[CONTEXT COMPACTION]" handoff as synthetic and change its replay metadata (#164202).
+_VERBATIM_USER_ROW_PREFIXES = _SYNTHETIC_USER_ROW_PREFIXES + (
+    "[System:", "[CONTEXT", "[PRIOR CONTEXT", "[IMPORTANT: Background", "[Your active task list",
+    "[Planning state preserved", "[ASYNC DELEGATION", "[OUT-OF-BAND", "Cronjob Response:",
+)
+
+
+def _strip_leading_gateway_timestamp(content: str) -> str:
+    """Drop a gateway replay stamp before content matching.
+
+    With ``gateway.message_timestamps.enabled`` a user row is rendered as
+    ``[Tue 2026-04-28 13:40:53 CEST] <text>`` — synthetic rows included — which would hide
+    their exact content from every predicate (#164202).
+    """
+    try:
+        from gateway.message_timestamps import strip_leading_message_timestamps
+    except Exception:  # pragma: no cover - agent-only deployments without the gateway package
+        return content
+    return strip_leading_message_timestamps(content)[0]
+
+
+def _normalized_user_row_text(content: Any) -> str:
+    """Best-effort user text with replay stamps removed and surrounding whitespace stripped."""
+    return _strip_leading_gateway_timestamp(_content_text_for_contains(content)).strip()
+
+
+def _synthetic_user_row_text(content: Any) -> bool:
+    """True for non-empty scaffolding user text: an exact synthetic row or a known prefix."""
+    text = _normalized_user_row_text(content)
+    return text in _SYNTHETIC_USER_ROW_EXACT_TEXTS or text.startswith(_SYNTHETIC_USER_ROW_PREFIXES)
+
+
+def _verbatim_synthetic_user_row_text(content: Any) -> bool:
+    """Same registry as ``_synthetic_user_row_text`` plus the verbatim section's legacy openers."""
+    text = _normalized_user_row_text(content)
+    return text in _SYNTHETIC_USER_ROW_EXACT_TEXTS or text.startswith(_VERBATIM_USER_ROW_PREFIXES)
+
+
 def _is_synthetic_compression_user_turn(message: Any) -> bool:
     """Recognize internal user-role rows by content marker (the store drops metadata)."""
     if not isinstance(message, dict) or message.get("role") != "user":
         return False
     if _is_context_summary_message(message):
         return True
-    text = _content_text_for_contains(message.get("content")).strip()
-    return text in {
-        COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
-        MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
-        _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
-        _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
-        _LENGTH_CONTINUATION_OUTPUT_LIMIT,
-    } or text.startswith((
-        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, TODO_INJECTION_HEADER + "\n", _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
-    ))
+    return _synthetic_user_row_text(message.get("content"))
 
 
 def _is_context_summary_message(message: Any) -> bool:
