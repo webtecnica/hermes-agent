@@ -567,7 +567,7 @@ STEER_MARKER_OPEN = (
 )
 STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
 # Text after the "[" that opens one of Hermes' own control frames (the steer marker above, the compaction
-# handoff and its fallbacks, runtime/system notes, agent.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
+# handoff and its fallbacks, runtime/system notes, session_rules.turns._SYNTHETIC_USER_ROW_*,
 # agent.title_generator._MACHINE_PREFIXES). Consumers that republish model output as role=user text
 # (hosted rooms) relabel these so a reply cannot reproduce the exact trusted shape. Keep the regex literal in
 # apps/desktop/src/plugins/hermes-bots/group-round-prompt.ts byte-equivalent to this list.
