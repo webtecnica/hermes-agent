@@ -1361,6 +1361,23 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not await rich_sent_store.record_async(str(chat_id), str(message_id), content):
             logger.warning("[Telegram] failed to index sent message %s for quote-reply recovery", message_id)
 
+    async def _index_split_reply_context(
+        self, chat_id: Any, message_ids: list[str], logical_text: Optional[str], total: int) -> None:
+        """Link every part of one split send to the full logical text it came from (#164268).
+
+        Telegram echoes back only the part the user replied to, so without this record a reply to
+        chunk 2 of a 3-chunk answer shows the agent just that chunk. Best-effort by contract: the
+        store swallows its own failures and this wrapper swallows the rest — a reply-context index
+        entry must never fail a send that already landed."""
+        if not logical_text or total < 2 or len(message_ids) < 2:
+            return
+        from gateway import rich_sent_store
+        try:
+            await rich_sent_store.record_group_async(str(chat_id), list(message_ids), logical_text, total)
+        except Exception:
+            logger.warning(
+                "[%s] failed to index split send (%d parts) for reply-context recovery", self.name, len(message_ids))
+
     async def _try_send_rich(
         self, chat_id: str, content: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]]) -> Optional[SendResult]:
         """Attempt a single ``sendRichMessage``. Returns a SendResult (success, or a transient failure the
@@ -3430,16 +3447,20 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             chunks = split_formatted_mdv2(self.format_message(content), self.MAX_MESSAGE_LENGTH, self.truncate_message, utf16_len)
             if as_file := await hand_off_split(self, chat_id, content, len(chunks), reply_to=reply_to, metadata=metadata):
                 return as_file  # a refused rich send re-split past the cap: one file instead (#152012)
-            return await self._send_chunks(chat_id, chunks, delivered, reply_to, metadata, error_types)
+            return await self._send_chunks(
+                chat_id, chunks, delivered, reply_to, metadata, error_types, logical_text=content)
         except Exception as e:
             classified = classify_send_exception(self, e)
             return self._with_partial_send(classified, chunks[len(delivered):], delivered, tail_certain=classified.retryable)
 
     async def _send_chunks(
         self, chat_id: str, chunks: list[str], delivered: list[str], reply_to: Optional[str],
-        metadata: Optional[dict[str, Any]], error_types: tuple) -> SendResult:
+        metadata: Optional[dict[str, Any]], error_types: tuple,
+        *, logical_text: Optional[str] = None) -> SendResult:
         """Deliver ``chunks`` in order, appending landed ids to ``delivered`` (pre-seeded on resume: the
-        routing chunk index continues). A mid-loop refusal returns the ``partial_overflow`` result."""
+        routing chunk index continues). A mid-loop refusal returns the ``partial_overflow`` result.
+        ``logical_text`` is the un-split body: the parts are indexed against it so a reply to any one
+        of them recovers the whole message (#164268)."""
         thread_id, used_thread_fallback, prior = self._metadata_thread_id(metadata), False, len(delivered)
         requested_thread_id = self._message_thread_id_for_send(thread_id)
         reply_to = split_reply_anchor(self, chat_id, reply_to, metadata, prior + len(chunks))
@@ -3449,11 +3470,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if isinstance(outcome, SendResult):
                 # Every SendResult returned here is a DEFINITE non-delivery (flood cap, DM-topic refusal);
                 # ambiguous timeouts raise instead, so the remainder is safe to resume from.
+                # Index what did land: the remainder is resumed later and joins the same group record.
+                await self._index_split_reply_context(chat_id, delivered, logical_text, prior + len(chunks))
                 return self._with_partial_send(outcome, chunks[len(delivered) - prior:], delivered)
             msg, used_thread_fallback = outcome
             delivered.append(str(msg.message_id))
             # Telegram echoes no body in ``reply_to_message``: a later quote-reply resolves only here.
             await self._record_sent_text(chat_id, msg.message_id, quotable_text(chunk, mdv2=True))
+        await self._index_split_reply_context(chat_id, delivered, logical_text, len(delivered))
         await self._retrigger_typing(chat_id, metadata)
         return SendResult(
             success=True, message_id=delivered[0] if delivered else None,
@@ -3491,13 +3515,24 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return None
         delivered = list(raw.get("delivered_message_ids") or ())
         prior = len(delivered)
+        # The head already landed and was indexed against the full body: resume under the same group
+        # record so a reply to a tail chunk still recovers the whole message (#164268).
+        logical_text = None
+        if delivered:
+            try:
+                from gateway import rich_sent_store
+                found = rich_sent_store.lookup_group(str(chat_id), delivered[0])
+                logical_text = found[0] if found else None
+            except Exception:
+                logical_text = None
         async with self._chat_send_lock(chat_id):
             cooldown = self._send_flood_cooldown_remaining(chat_id)
             if cooldown is not None:
                 return self._with_partial_send(_flood_cap_result(cooldown), list(undelivered), delivered)
             error_types = self._telegram_error_types()
             try:
-                return await self._send_chunks(chat_id, list(undelivered), delivered, reply_to, metadata, error_types)
+                return await self._send_chunks(
+                    chat_id, list(undelivered), delivered, reply_to, metadata, error_types, logical_text=logical_text)
             except Exception as e:
                 classified = classify_send_exception(self, e)
                 return self._with_partial_send(
@@ -6396,9 +6431,33 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 break
         return chat_topic, topic_skill
 
+    _SPLIT_PART_TAIL_RE = re.compile(r"\\?\(\d+/\d+\\?\)")
+
+    def _split_part_reply_text(self, message: Message, reply_to_id: str, echoed_text: Optional[str]) -> Optional[str]:
+        """The full body behind the replied-to part when it is one part of a split send, else ``None``.
+
+        A response longer than one Telegram message goes out as ``(1/3)``-marked parts; replying to
+        one of them echoes only that part, so the agent would act on a fragment (a report's id or
+        half its list lives in the other part) and approvals would depend on which part was
+        answered (#164268). The split index maps every part back to the body it was cut from.
+        Consulted only when the echo is missing or clearly carries a part marker near its end: an
+        ordinary reply keeps today's behaviour and does not pay for a store read."""
+        if echoed_text and not self._SPLIT_PART_TAIL_RE.search(echoed_text[-48:]):
+            return None
+        try:
+            from gateway import rich_sent_store
+            found = rich_sent_store.lookup_group(str(message.chat.id), reply_to_id)
+        except Exception:
+            return None
+        if not found:
+            return None
+        text, part, total = found
+        return f"(part {part} of {total} of one message; the full text follows)\n\n{text}"
+
     def _reply_context(self, message: Message) -> tuple:
         """``(reply_to_id, reply_to_text)`` for the replied-to message: Telegram's native partial quote
-        first, then text/caption (hidden link URLs inlined), rich echo, then the sent index."""
+        first, then the split-send index, then text/caption (hidden link URLs inlined), rich echo,
+        then the sent index."""
         if not message.reply_to_message:
             return None, None
         reply_to_id = str(message.reply_to_message.message_id)
@@ -6406,7 +6465,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         quote_text = expand_quote_link_entities(quote, message.reply_to_message) if quote is not None else None
         if quote_text:
             return reply_to_id, quote_text
+        # Telegram's native partial quote (message.quote, TextQuote) wins over everything below: a
+        # user replying to a single selected substring of a prior multi-section message must not get
+        # the whole replied-to message injected into the agent's context, which can cause the agent
+        # to act on unrelated actionable-looking text the user didn't quote (#22619).
         reply_to_text = expand_link_entities(message.reply_to_message) or None
+        split_text = self._split_part_reply_text(message, reply_to_id, reply_to_text)
+        if split_text:
+            return reply_to_id, split_text
         if not reply_to_text:
             reply_to_text = rich_message_text(message.reply_to_message) or None
         if not reply_to_text:

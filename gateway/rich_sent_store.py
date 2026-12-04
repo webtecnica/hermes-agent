@@ -20,6 +20,9 @@ from utils import atomic_json_write, read_json_or_empty
 
 _MAX_ENTRIES = 1000
 _MAX_TEXT_CHARS = 2000
+# A message long enough to be split is by definition larger than one Telegram message; the group
+# record has to hold the whole logical body (chunks past the third are rare and still bounded here).
+_MAX_GROUP_TEXT_CHARS = 12000
 # ``atomic_json_write`` makes each WRITE atomic, not the load/merge/save triple.
 # ``record_async`` runs ``_update`` on worker threads, so two concurrent callers
 # (two inbound WhatsApp-Cloud messages, a Telegram send racing an edit) would
@@ -95,6 +98,52 @@ def record_marker(chat_id, message_ids, key: str, value: str) -> None:
     """Tag each of ``message_ids`` (one logical send split into several messages) with ``key=value``."""
     for message_id in dict.fromkeys(str(m) for m in message_ids if m is not None):
         _update(chat_id, message_id, {key: value})
+
+
+def _group_key(first_message_id) -> str:
+    """Synthetic key holding one split send's group record (never collides with a real message id)."""
+    return f"grp:{first_message_id}"
+
+
+def record_group(chat_id, message_ids, text: Optional[str], total: int) -> None:
+    """Link every part of one logical message split into ``total`` sends to its FULL original text.
+
+    A reply to one part must recover the whole message (#164268): Telegram echoes only the part
+    that was replied to, so without this the agent sees a fragment of the response it sent. The
+    body is stored once under :func:`_group_key` and each part carries a ``gk``/``gp`` pointer, so
+    replying to any part resolves to the same full text. Best-effort: failures are swallowed by
+    ``_update`` and can never break a send that already landed."""
+    ids = [str(m) for m in message_ids if m is not None]
+    if not ids or not text or total < 2:
+        return
+    group = _group_key(ids[0])
+    _update(chat_id, group, {"gt": str(text)[:_MAX_GROUP_TEXT_CHARS], "gn": int(total)})
+    for part, message_id in enumerate(ids, start=1):
+        _update(chat_id, message_id, {"gk": group, "gp": part})
+
+
+async def record_group_async(chat_id, message_ids, text: Optional[str], total: int) -> None:
+    """``record_group`` for coroutine callers; see ``record_async``."""
+    await asyncio.to_thread(record_group, chat_id, message_ids, text, total)
+
+
+def lookup_group(chat_id, message_id) -> Optional[tuple[str, int, int]]:
+    """``(full_text, part, total)`` when ``(chat_id, message_id)`` is a part of a split send, else ``None``."""
+    entry = _entry(chat_id, message_id)
+    group_key = entry.get("gk")
+    if not isinstance(group_key, str) or not group_key:
+        return None
+    group = _entry(chat_id, group_key)
+    text = group.get("gt")
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        total, part = int(group.get("gn") or 0), int(entry.get("gp") or 0)
+    except (TypeError, ValueError):
+        return None
+    if total < 2 or not 1 <= part <= total:
+        return None
+    return text, part, total
 
 
 def lookup_marker(chat_id, message_id, key: str) -> Optional[str]:
