@@ -16,10 +16,22 @@ import sys
 from typing import Optional
 
 
-def interpreter_shutting_down(exc: Optional[BaseException] = None) -> bool:
+def interpreter_shutting_down(
+    exc: Optional[BaseException] = None, *, from_provider_response: bool = False
+) -> bool:
     """True when the interpreter is finalizing. ``exc`` lets a caller treat an
     already-raised scheduling error as a shutdown signal: the ``concurrent.futures``
-    flag can be set a hair before ``sys.is_finalizing()`` flips."""
+    flag can be set a hair before ``sys.is_finalizing()`` flips.
+
+    ``from_provider_response`` marks ``exc`` as raised for an HTTP response from a
+    model provider. Such a body can echo "cannot schedule new futures after
+    shutdown" verbatim (a provider or a proxy restating the CPython message), which
+    is the provider's error, not local teardown: only ``sys.is_finalizing()`` may
+    then abandon the turn, so the text match is skipped (#164045). Defaults to
+    False so every existing caller keeps the text-match behaviour unchanged.
+    """
     if sys.is_finalizing():
         return True
+    if from_provider_response:
+        return False
     return exc is not None and "cannot schedule new futures" in str(exc).lower()

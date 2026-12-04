@@ -105,10 +105,17 @@ def handle_api_error(
             logger.debug("credits ▸ header capture on %s failed (fail-open)", status_code, exc_info=True)
 
     # Process is exiting mid-flight: retries/rotation/fallbacks are futile and the
-    # retry trace spams the shell. One log line.
+    # retry trace spams the shell. One log line. Provenance gate: a provider 5xx
+    # body can echo "cannot schedule new futures after shutdown" (a proxy restating
+    # the CPython message), which is the provider's error, not our teardown — that
+    # goes to the classifier and is retried as server_error (#164045).
     from agent.interpreter_shutdown import interpreter_shutting_down
 
-    if interpreter_shutting_down(api_error):
+    _from_provider_response = (
+        getattr(api_error, "status_code", None) is not None
+        or getattr(api_error, "response", None) is not None
+    )
+    if interpreter_shutting_down(api_error, from_provider_response=_from_provider_response):
         logger.warning(
             "%sInterpreter is shutting down — abandoning turn "
             "during API call #%d (%s)",
