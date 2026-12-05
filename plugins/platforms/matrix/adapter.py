@@ -380,6 +380,25 @@ def _matrix_event_timestamp_seconds(event: Any) -> float:
     return ts / 1000.0 if ts > 10_000_000_000 else ts
 
 
+def _proxy_target_hosts(homeserver: str) -> list[str]:
+    """Hosts to compare against NO_PROXY for *homeserver* (which may pin a port).
+
+    ``resolve_proxy_url`` can only honour NO_PROXY for this adapter when it is given the
+    homeserver host; otherwise the homeserver keeps going through the proxy (#164320). Empty
+    when *homeserver* is empty or carries no host."""
+    if not homeserver:
+        return []
+    parts = urlsplit(homeserver)
+    host = parts.hostname
+    if not host:
+        return []
+    try:
+        port = parts.port
+    except ValueError:  # malformed port: the host itself is still a usable target
+        port = None
+    return [host, f"{host}:{port}"] if port else [host]
+
+
 def _create_matrix_session(proxy_url: str | None):
     """ClientSession whose proxy applies to *all* requests: mautrix's ``HTTPAPI._send()`` never
     forwards per-request ``proxy=``, so it must be session-level (``proxy=`` for HTTP(S),
@@ -708,7 +727,8 @@ class MatrixAdapter(BasePlatformAdapter):
         # clients). 5s is empirically safe; if it must be tunable, use config.yaml not env.
         self._reaction_redaction_delay_seconds = 5.0
         self._reaction_redaction_tasks: set[asyncio.Task] = set()
-        self._proxy_url: str | None = resolve_proxy_url(platform_env_var="MATRIX_PROXY")
+        self._proxy_url: str | None = resolve_proxy_url(
+            platform_env_var="MATRIX_PROXY", target_hosts=_proxy_target_hosts(self._homeserver))
         if self._proxy_url:
             logger.info("Matrix: proxy configured — %s", safe_proxy_url_for_log(self._proxy_url))
         self._max_media_bytes = _env_number("MATRIX_MAX_MEDIA_BYTES", 100 * 1024 * 1024, int)
