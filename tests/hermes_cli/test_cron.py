@@ -699,3 +699,99 @@ class TestSlashCronRunSkipped:
         out = capsys.readouterr().out
         assert "Job is paused/disabled; resume it before running." in out
         assert "Triggered" not in out and "next scheduler tick" not in out
+
+
+class TestRunningExecutionIsNotDescribedAsNotFired:
+    """#165767 — a run that is actually executing must not read as "the job has not fired".
+
+    A one-shot firing past the 15-minute grace keeps its ``next_run_at`` in the past while it
+    runs, so the stamp alone is indistinguishable from a dead scheduler. ``list_jobs`` already
+    carries the live ledger row as ``live_execution``; both ``cron list`` and ``cron status``
+    must use it: say Running, and leave the overdue count.
+    """
+
+    @staticmethod
+    def _park_next_run(job_id, when):
+        jobs = load_jobs()
+        jobs[[j["id"] for j in jobs].index(job_id)]["next_run_at"] = when.isoformat()
+        save_jobs(jobs)
+
+    @staticmethod
+    def _start_live_execution(monkeypatch, tmp_cron_dir, job_id):
+        """Record a claimed→running attempt owned by this process, i.e. a genuinely live run."""
+        from cron import executions
+
+        monkeypatch.setattr(
+            executions, "EXECUTIONS_FILE", tmp_cron_dir / "cron" / "executions.db"
+        )
+        execution = executions.create_execution(job_id, source="test")
+        running = executions.mark_execution_running(execution["id"])
+        assert running is not None
+        return running
+
+    @staticmethod
+    def _force_due_count_line(monkeypatch, tmp_cron_dir):
+        """`cron status` only prints the "N due run(s) not fired" line for a non-ok store
+        probe; return a synthetic report so the count is observable without making the tmp
+        dir unwritable."""
+        report = {"store": str(tmp_cron_dir), "error": "simulated",
+                  "since": None, "fix": "test"}
+        monkeypatch.setattr(cron_cli, "_store_unwritable_report", lambda: report)
+        # External provider keeps status off the gateway-liveness heuristics.
+        monkeypatch.setattr(cron_cli, "_active_cron_provider_name", lambda: "chronos")
+
+    def test_overdue_one_shot_with_live_execution_reads_running(
+        self, tmp_cron_dir, capsys, monkeypatch
+    ):
+        job = create_job(prompt="Long one-shot", schedule="in 1h")
+        self._park_next_run(job["id"], datetime.now(UTC) - timedelta(hours=3))
+        self._start_live_execution(monkeypatch, tmp_cron_dir, job["id"])
+
+        cron_command(Namespace(cron_command="list", all=True, json=False))
+        list_out = capsys.readouterr().out
+        assert "Running:" in list_out, list_out
+        assert "the job has not fired" not in list_out, list_out
+        assert "Overdue:" not in list_out, list_out
+
+        self._force_due_count_line(monkeypatch, tmp_cron_dir)
+        cron_command(Namespace(cron_command="status"))
+        status_out = capsys.readouterr().out
+        assert "0 due run(s) not fired" in status_out, status_out
+        assert "OVERDUE" not in status_out, status_out
+        assert "Running:" in status_out, status_out
+
+    def test_overdue_one_shot_without_live_execution_stays_overdue(
+        self, tmp_cron_dir, capsys, monkeypatch
+    ):
+        job = create_job(prompt="Stranded one-shot", schedule="in 1h")
+        self._park_next_run(job["id"], datetime.now(UTC) - timedelta(hours=3))
+        # No live ledger row: the scheduler really did not fire this one.
+
+        cron_command(Namespace(cron_command="list", all=True, json=False))
+        list_out = capsys.readouterr().out
+        assert "Overdue:" in list_out, list_out
+        assert "the job has not fired" in list_out, list_out
+        assert "Running:" not in list_out, list_out
+
+        self._force_due_count_line(monkeypatch, tmp_cron_dir)
+        cron_command(Namespace(cron_command="status"))
+        status_out = capsys.readouterr().out
+        assert "1 due run(s) not fired" in status_out, status_out
+        assert "OVERDUE" in status_out, status_out
+
+    def test_running_recurring_job_keeps_its_next_scheduled_time(
+        self, tmp_cron_dir, capsys, monkeypatch
+    ):
+        # A recurring job advances next_run_at before it executes, so a live run still has a
+        # future stamp — the Running state must not hide the next occurrence.
+        job = create_job(prompt="Hourly", schedule="every 1h")
+        future = datetime.now(UTC) + timedelta(minutes=42)
+        self._park_next_run(job["id"], future)
+        self._start_live_execution(monkeypatch, tmp_cron_dir, job["id"])
+
+        cron_command(Namespace(cron_command="list", all=True, json=False))
+        list_out = capsys.readouterr().out
+        assert "Next run:" in list_out, list_out
+        assert future.isoformat() in list_out, list_out
+        assert "Running:" not in list_out, list_out
+        assert "Overdue:" not in list_out, list_out

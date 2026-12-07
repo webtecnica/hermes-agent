@@ -133,15 +133,25 @@ def _next_run_overdue_seconds(next_run_at: Any) -> Optional[float]:
 
 
 def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
-    """``("Next run" | "Overdue", value)`` for one job.
+    """``("Next run" | "Overdue" | "Running", value)`` for one job.
 
     A stamp parked past `cron doctor`'s grace on a job that is supposed to fire is the only
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
+    A live execution (populated by ``list_jobs``) explains a stamp that is legitimately in the
+    past — a one-shot running longer than the grace — so it wins over the Overdue verdict
+    (#165767). A future stamp stays a plain "Next run": a recurring job advances
+    ``next_run_at`` before it executes, so an in-flight run must not hide the next occurrence.
     """
     stamp = job.get("next_run_at", "?")
     overdue_s = _next_run_overdue_seconds(stamp)
-    if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
-            or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
+    plain = (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
+             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"})
+    live = job.get("live_execution") or {}
+    if not plain and live:
+        started = live.get("started_at") or live.get("claimed_at") or "?"
+        return ("Running", color(f"{stamp}  (started {started}, "
+                                 f"execution {live.get('id', '?')})", Colors.CYAN))
+    if plain:
         return ("Next run", stamp)
     return ("Overdue", color(f"{stamp}  ({_format_lateness(overdue_s)} ago — the job has not fired; "
                                    "is the scheduler running?)", Colors.YELLOW))
@@ -534,7 +544,9 @@ def cron_status():
     if active_jobs is None:
         print(color("  Jobs could not be read from the unwritable store.", Colors.RED))
     elif store_report is not None:
-        overdue = sum(1 for j in active_jobs if (_next_run_overdue_seconds(j.get("next_run_at")) or 0) > 0)
+        overdue = sum(1 for j in active_jobs
+                      if not (j.get("live_execution") or {})
+                      and (_next_run_overdue_seconds(j.get("next_run_at")) or 0) > 0)
         print(color(f"  {overdue} due run(s) not fired", Colors.RED))
     if store_report is not None:
         print()
@@ -640,8 +652,16 @@ def _print_active_jobs_summary(jobs) -> None:
     # job its configured zone), so order by instant, never by ISO text; display the stored stamp.
     # `_parse_aware` hands back one shared ZoneInfo, and Python compares same-tzinfo datetimes
     # by wall clock (wrong across a DST fold) — normalise to UTC before ordering.
+    def _running_overdue(job) -> bool:
+        # A live run explains a stamp parked in the past; that is not an outage (#165767). A
+        # future stamp (a recurring job advances next_run_at before it executes) is untouched.
+        overdue = _next_run_overdue_seconds(job.get("next_run_at"))
+        return (bool(job.get("live_execution")) and overdue is not None
+                and overdue > _OVERDUE_GRACE_SECONDS)
+
     next_runs = [(parsed.astimezone(UTC), j["next_run_at"]) for j in jobs
-                 if (parsed := _parse_aware(j.get("next_run_at"))) is not None]
+                 if not _running_overdue(j)
+                 and (parsed := _parse_aware(j.get("next_run_at"))) is not None]
     print(f"  {len(jobs)} active job(s)")
     if next_runs:
         earliest = min(next_runs, key=lambda run: run[0])[1]
@@ -656,6 +676,17 @@ def _print_active_jobs_summary(jobs) -> None:
                         "(is the scheduler running?)", Colors.YELLOW))
         else:
             print(f"  Next run: {earliest}")
+    # A run that is actually in flight keeps its next_run_at in the past; that is not an
+    # outage, so it never feeds the OVERDUE line above and is called out as Running here
+    # instead (#165767).
+    running_overdue = [j for j in jobs if _running_overdue(j)]
+    if running_overdue:
+        if next_runs:
+            print(color(f"  Running: {len(running_overdue)} job(s) in progress "
+                        "(not counted as overdue)", Colors.CYAN))
+        else:
+            print(color(f"  Running: {running_overdue[0].get('next_run_at', '?')}  "
+                        f"({len(running_overdue)} job(s) in progress — not overdue)", Colors.CYAN))
     # Post-downtime late fires show at status level, not just per-job in `cron list`.
     late = [j for j in jobs if isinstance(j.get("last_dispatch"), dict)
             and j["last_dispatch"].get("kind") in ("late", "catch_up")]
