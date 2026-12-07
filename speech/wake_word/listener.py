@@ -225,9 +225,21 @@ def _import_audio():
 
 
 def _audio_available() -> bool:
-    with suppress(ImportError, OSError):
+    """True when the local audio stack imports; False on any failure.
+
+    ``_import_audio`` imports sounddevice, and that import runs
+    ``Pa_Initialize()``: on a backend without PulseAudio or a sound card it
+    raises ``sounddevice.PortAudioError``, which is NOT an ``OSError``, so the
+    old ``suppress(ImportError, OSError)`` let it escape ``wake.start`` and the
+    wake toggle never armed. Naming ``sd.PortAudioError`` here is not an
+    option — the failing import never binds ``sd`` — so the narrow tuple cannot
+    cover it. A missing audio backend is diagnostic, not fatal: report "no
+    local audio" so ``capture: client`` can arm.
+    """
+    try:
         return bool(_import_audio())
-    return False
+    except Exception:
+        return False
 
 
 def _describe_input_device(selector: int | str | None, sd=None) -> dict[str, Any]:

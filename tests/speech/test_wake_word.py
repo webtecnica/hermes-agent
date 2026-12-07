@@ -937,6 +937,50 @@ def test_requirements_client_capture_without_local_mic(monkeypatch):
     assert reqs["capture"] == "client"
 
 
+class _FakePortAudioError(Exception):
+    """Stand-in for ``sounddevice.PortAudioError``: an Exception, NOT an OSError."""
+
+
+def _raise_portaudio_init_failure():
+    raise _FakePortAudioError("Pa_Initialize: no audio backend (headless host)")
+
+
+def test_audio_available_false_when_portaudio_init_fails(monkeypatch):
+    """Importing sounddevice runs ``Pa_Initialize()``; on a backend without
+    PulseAudio/sound card that raises PortAudioError, which is NOT an OSError.
+    The probe must answer "no local audio" instead of letting it escape
+    ``wake.start`` (the issue's ``pool RPC handler failed`` crash)."""
+    monkeypatch.setattr(ww, "_import_audio", _raise_portaudio_init_failure)
+    assert ww._audio_available() is False
+
+
+def test_audio_available_keeps_import_and_os_error_paths(monkeypatch):
+    """The failures the old guard already covered must keep returning False,
+    and a successful import must still report True."""
+    for exc in (ImportError("no sounddevice"), OSError("libportaudio missing")):
+        monkeypatch.setattr(ww, "_import_audio", lambda exc=exc: (_ for _ in ()).throw(exc))
+        assert ww._audio_available() is False
+    monkeypatch.setattr(ww, "_import_audio", lambda: (object(), object()))
+    assert ww._audio_available() is True
+
+
+def test_requirements_client_capture_survives_portaudio_init_failure(monkeypatch):
+    """``capture: client`` streams the desktop mic, so a PortAudio init failure
+    on the backend is diagnostic only: the probe reports no local audio and the
+    requirements still arm instead of raising out of ``wake.start``."""
+    monkeypatch.setattr(ww, "_import_audio", _raise_portaudio_init_failure)
+    monkeypatch.setattr(ww, "_local_input_device_ready", lambda: False)
+    monkeypatch.setattr(ww, "_stt_ready", lambda: True)
+    monkeypatch.setattr(ww, "_tts_ready", lambda: True)
+    monkeypatch.setattr(pm, "available", lambda f: True)
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: True)
+
+    reqs = ww.check_wake_word_requirements({"capture": "client", "provider": "openwakeword"})
+    assert reqs["audio_available"] is False
+    assert reqs["capture"] == "client"
+    assert reqs["available"] is True
+
+
 def test_client_capture_feed_fires(monkeypatch, tmp_path):
     np = pytest.importorskip("numpy")
 
