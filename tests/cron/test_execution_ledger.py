@@ -197,6 +197,51 @@ def test_recently_finished_long_running_execution_survives_retention(
     assert executions.get_execution(newer["id"]) is None
 
 
+def test_retention_keeps_unknown_and_handoff_pending_rows(monkeypatch, tmp_path):
+    """#165335: a reader must be able to prove it saw every ``unknown`` attempt.
+
+    The two rows a consumer cannot lose are backdated past the oldest ``completed`` rows. With
+    ``'unknown'`` in the prunable status list the prune reaches them first, so the exemption is
+    only real if they survive the cap and still leave exactly ``MAX_TERMINAL_EXECUTIONS``
+    ``completed`` rows behind.
+    """
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 3)
+    oldest = "2020-01-01T00:00:00+00:00"
+
+    gave_up = executions.create_execution("gave-up", source="builtin")
+    assert executions.mark_execution_running(gave_up["id"]) is not None
+    assert executions.give_up_execution(gave_up["id"], reason="side effects unknown") is True
+
+    fenced = executions.create_execution("fenced", source="builtin")
+    assert executions.mark_execution_handoff_pending(fenced["id"]) is not None
+    with sqlite3.connect(executions.EXECUTIONS_FILE) as conn:
+        # No public transition leaves a TERMINAL row fenced; this is the row shape retention
+        # must protect once a handoff is settled or re-adopted.
+        conn.execute(
+            "UPDATE executions SET status='completed', finished_at=?, handoff_pending=1 "
+            "WHERE id=?",
+            (oldest, fenced["id"]),
+        )
+        conn.execute("UPDATE executions SET finished_at=? WHERE id=?", (oldest, gave_up["id"]))
+
+    for index in range(4):
+        row = executions.create_execution(f"done-{index}", source="builtin")
+        assert executions.finish_execution(row["id"], success=True) is not None
+
+    records = executions.list_executions(limit=100)
+    capped = [row for row in records if row["id"] != fenced["id"]]
+    assert [row["status"] for row in capped].count("completed") == 3
+    kept_unknown = executions.get_execution(gave_up["id"])
+    assert kept_unknown is not None, (
+        "retention pruned the 'unknown' row: a consumer can never prove it saw every unknown"
+    )
+    assert kept_unknown["status"] == "unknown"
+    assert executions.get_execution(fenced["id"]) is not None, (
+        "retention pruned a handoff_pending row still fenced for an external worker"
+    )
+
+
 def test_corrupt_store_fails_closed_without_overwrite(monkeypatch, tmp_path):
     executions = _point_ledger(monkeypatch, tmp_path)
     executions.EXECUTIONS_FILE.parent.mkdir(parents=True)

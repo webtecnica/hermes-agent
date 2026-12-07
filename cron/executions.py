@@ -241,10 +241,20 @@ def touch_execution_progress(execution_id: str) -> bool:
 
 
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
+    """Cap terminal history at ``MAX_TERMINAL_EXECUTIONS``, minus the rows that must stay.
+
+    ``unknown`` and ``handoff_pending=1`` rows are deliberately NOT prunable, and they are
+    filtered out before the OFFSET so they never consume the cap either. An ``unknown`` row is
+    the ledger's only evidence that an attempt ran and its side effects may have happened, so a
+    watchdog can prove it saw every ``unknown`` only while none is ever dropped; a
+    ``handoff_pending`` row is fenced for an external worker and must outlive retention. Both are
+    rare, so keeping them costs little (#165335). Every other terminal state keeps the cap.
+    """
     conn.execute(
         """DELETE FROM executions WHERE id IN (
              SELECT id FROM executions
-             WHERE status IN ('completed','failed','unknown','cancelled','missed')
+             WHERE status IN ('completed','failed','cancelled','missed')
+               AND handoff_pending = 0
              ORDER BY julianday(finished_at) DESC, finished_at DESC,
                       julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
            )""",
