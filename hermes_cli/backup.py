@@ -8,7 +8,6 @@ import stat
 import sys
 import time
 import zipfile
-import zlib
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
@@ -26,6 +25,19 @@ from agent.provider_media import GENERATED_SUBDIR
 from hermes_cli.archive_safe import normalize_archive_parts
 from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
 from hermes_cli.backup_integrity import verify_sqlite_integrity
+from hermes_cli.backup_links import (
+    ZIP_MEMBER_READ_ERRORS,
+    _SYMLINK_PREFIX,
+    collect_symlink_member,
+    find_corrupt_members,
+    portable_link_target,
+    read_link_target,
+    restore_directories,
+    restore_symlinks,
+    write_zip_directories,
+    write_zip_file,
+    write_zip_symlinks,
+)
 from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import prune_backup_staging, reclaim_backup_staging, staged_backup_file, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
@@ -162,17 +174,6 @@ _EXCLUDED_PREFIXES = (
 # ``container_boot._STALE_RUNTIME_FILES``; import filters too because older backups predate the
 # backup-side exclusions.
 _IMPORT_SKIP_NAMES = {"gateway_state.json", "gateway.pid", "cron.pid", "gateway.lock", "processes.json"}
-
-try:  # zipfile already imports lzma (free); it is absent only from Pythons built without liblzma
-    import lzma
-    _LZMA_ERRORS: tuple[type[BaseException], ...] = (lzma.LZMAError,)
-except ImportError:  # pragma: no cover
-    _LZMA_ERRORS = ()
-
-# What reading a member's data raises when the archive itself is bad (a bzip2 bad stream and a
-# media read error are OSError, caught alongside): bad deflate stream, bad CRC, truncated stream.
-_ZIP_MEMBER_READ_ERRORS: tuple[type[BaseException], ...] = (
-    zipfile.BadZipFile, zlib.error, EOFError, *_LZMA_ERRORS)
 
 # zipfile.open() drops Unix mode bits on extract; restore tightens these to 0600.
 # vault.key / vault.json.enc: the local credential vault (agent/vault_store.py)
@@ -318,12 +319,13 @@ def _should_exclude(rel_path: Path) -> bool:
     return name in _EXCLUDED_NAMES or name.startswith(_EXCLUDED_PREFIXES) or name.endswith(_EXCLUDED_SUFFIXES)
 
 
-def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional[set] = None):
-    """Yield ``(abs_path, rel_path)`` for every file a full backup should hold.
+def _iter_backup_entries(hermes_root: Path, out_path: Path, skipped_dirs: Optional[set] = None):
+    """Yield ``(abs_path, rel_path, kind, link_target)`` for every entry a full backup should hold.
 
-    The one owner of the walk policy (directory pruning so os.walk never descends a multi-GB
-    excluded tree, the root-only ``hermes-agent`` carve-out, root runtime trees, per-file rules),
-    shared by ``hermes backup`` and the pre-update path so they can never drift.
+    ``kind`` is ``"file"``, ``"dir"`` or ``"symlink"``; ``link_target`` is the target text for a
+    symlink and ``None`` otherwise. The walk never descends a link: a directory link is yielded
+    as an entry instead of being followed, and a file link is yielded with its target text instead
+    of the target's bytes. Empty directories are yielded so a round trip can recreate them.
     """
     reclaim_backup_staging(hermes_root / _PRE_UPDATE_BACKUPS_DIR)
     for dirpath, dirnames, filenames in os.walk(hermes_root, followlinks=False):
@@ -335,21 +337,51 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
             and not _in_excluded_root_dir(rel_dir / d)]
         if skipped_dirs is not None:
             skipped_dirs.update(str(rel_dir / d) for d in set(dirnames) - set(kept))
-        # No walk may follow a junction.
+        # Links among the child directories are entries, not traversal targets. No walk may
+        # follow a junction either.
+        linked_dirs = [name for name in kept if _is_link_path(Path(dirpath) / name)]
         dirnames[:] = prune_backup_staging(
-            Path(dirpath), [name for name in kept if not _is_link_path(Path(dirpath) / name)])
+            Path(dirpath), [name for name in kept if name not in linked_dirs])
+        if not is_root:
+            yield Path(dirpath), rel_dir, "dir", None
+        for name in linked_dirs:
+            rel = rel_dir / name
+            if _should_exclude(rel):
+                continue
+            link_path = hermes_root / rel
+            target = read_link_target(link_path)
+            if target is not None:
+                yield link_path, rel, "symlink", portable_link_target(hermes_root, link_path, target)
         for fname in filenames:
             rel = rel_dir / fname
             fpath = hermes_root / rel
-            # zipfile.write() follows file symlinks, so skip links before any archive write can
-            # copy data from outside HERMES_HOME; never archive the output zip into itself.
             if _should_exclude(rel):
+                continue
+            # Record the link itself; zipfile.write() would otherwise copy the target's bytes,
+            # possibly from outside HERMES_HOME.
+            if _is_link_path(fpath):
+                target = read_link_target(fpath)
+                if target is not None:
+                    yield fpath, rel, "symlink", portable_link_target(hermes_root, fpath, target)
                 continue
             if _is_non_regular_path(fpath):
                 continue
             with suppress(OSError, ValueError):
                 if fpath.resolve() == out_path.resolve():
                     continue
+            yield fpath, rel, "file", None
+
+
+def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional[set] = None):
+    """Yield ``(abs_path, rel_path)`` for every regular file a full backup should hold.
+
+    The one owner of the walk policy (directory pruning so os.walk never descends a multi-GB
+    excluded tree, the root-only ``hermes-agent`` carve-out, root runtime trees, per-file rules),
+    shared by ``hermes backup`` and the pre-update path so they can never drift. Symlinks and
+    directories are emitted by :func:`_iter_backup_entries`; callers that need them use that.
+    """
+    for fpath, rel, kind, _target in _iter_backup_entries(hermes_root, out_path, skipped_dirs):
+        if kind == "file":
             yield fpath, rel
 
 
@@ -364,38 +396,6 @@ def _snapshot_db(src: Path, dst: Path) -> bool:
     return not isinstance(admin, AdminUnsupported) and admin.backup_to(dst)
 
 
-def _discard_failed_zip_members(zf: zipfile.ZipFile, filelist_len: int) -> None:
-    """Drop the member(s) created by a failed write, both from the central directory and the file.
-
-    ZipFile.write finalizes its destination member while unwinding a source-read
-    failure, so the partial bytes can otherwise become a CRC-valid archive member.
-    This runs immediately after that failed write, so the dropped bytes are the tail
-    of the file: truncate at the first dropped local header and rewind start_dir so
-    later members overwrite it. Leaving the bytes (with a valid local header) would
-    still expose a ghost member to streaming readers. Rebuilding NameToInfo from the
-    surviving file list also restores the previous entry when a duplicate name failed.
-    """
-    if len(zf.filelist) <= filelist_len:
-        return
-    offset = zf.filelist[filelist_len].header_offset
-    zf.fp.seek(offset)
-    zf.fp.truncate()
-    zf.start_dir = offset
-    del zf.filelist[filelist_len:]
-    zf.NameToInfo.clear()
-    zf.NameToInfo.update((info.filename, info) for info in zf.filelist)
-
-
-def _write_zip_file(zf: zipfile.ZipFile, path: Path, arcname: str) -> None:
-    """Write one member while keeping a failed partial write out of the central directory."""
-    filelist_len = len(zf.filelist)
-    try:
-        zf.write(path, arcname=arcname)
-    except Exception:
-        _discard_failed_zip_members(zf, filelist_len)
-        raise
-
-
 def _zip_sqlite_snapshot(zf: zipfile.ZipFile, abs_path: Path, rel_path: Path, out_path: Path) -> Optional[int]:
     """Add a WAL-safe snapshot of *abs_path* to *zf*; return its byte size, or None on failure.
 
@@ -405,7 +405,7 @@ def _zip_sqlite_snapshot(zf: zipfile.ZipFile, abs_path: Path, rel_path: Path, ou
         if not _snapshot_db(abs_path, tmp_db):
             warn_legacy_backup_file(abs_path)
             return None
-        _write_zip_file(zf, tmp_db, str(rel_path))
+        write_zip_file(zf, tmp_db, str(rel_path))
         return tmp_db.stat().st_size
 
 
@@ -429,7 +429,7 @@ def _write_zip_entries(
                 total_bytes += size
             else:
                 warn_legacy_backup_file(abs_path)
-                _write_zip_file(zf, abs_path, str(rel_path))
+                write_zip_file(zf, abs_path, str(rel_path))
                 if track_bytes:
                     total_bytes += abs_path.stat().st_size
         except (PermissionError, OSError, ValueError) as exc:
@@ -524,9 +524,12 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
     logger.info("backup phase=scan status=started")
     print(f"Scanning {display_hermes_home()} ...")
     skipped_dirs: set = set()
-    files_to_add: list[tuple[Path, Path]] = list(_iter_backup_files(hermes_root, out_path, skipped_dirs))
+    entries = list(_iter_backup_entries(hermes_root, out_path, skipped_dirs))
+    files_to_add: list[tuple[Path, Path]] = [(abs_path, rel) for abs_path, rel, kind, _t in entries if kind == "file"]
+    dirs_to_add: list[Path] = [rel for _a, rel, kind, _t in entries if kind == "dir"]
+    links_to_add: list[tuple[Path, str]] = [(rel, target) for _a, rel, kind, target in entries if kind == "symlink"]
     external_to_add, skipped_external = _collect_external_entries()
-    if not files_to_add and not external_to_add:
+    if not files_to_add and not dirs_to_add and not links_to_add and not external_to_add:
         logger.info("backup phase=scan status=empty duration_ms=%.1f", (time.monotonic() - scan_started) * 1000)
         print("No files to back up.")
         return True
@@ -545,18 +548,21 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
 
     with _atomic_output_path(out_path) as archive_path, zipfile.ZipFile(
             archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        write_zip_directories(zf, dirs_to_add, errors)
         total_bytes = _write_zip_entries(
             zf, files_to_add, out_path, on_progress=_progress, track_bytes=True,
             on_db_failure=lambda rel: errors.append(f"{rel}: SQLite safe copy failed"),
             on_error=lambda rel, exc: errors.append(f"{rel}: {exc}"))
         # External memory-provider state never includes ``.db`` files in practice, so no
-        # SQLite snapshot is needed; _write_zip_file still drops a failed partial member.
+        # SQLite snapshot is needed; write_zip_file still drops a failed partial member.
         for abs_path, arcname in external_to_add:
             try:
-                _write_zip_file(zf, abs_path, arcname)
+                write_zip_file(zf, abs_path, arcname)
                 total_bytes += abs_path.stat().st_size
             except (PermissionError, OSError, ValueError) as exc:
                 errors.append(f"{arcname}: {exc}")
+        # Links last: no member can be written through a link this archive recreates.
+        write_zip_symlinks(zf, links_to_add, errors)
     elapsed = time.monotonic() - t0
     zip_size = out_path.stat().st_size
     logger.info("backup phase=archive status=complete duration_ms=%.1f files=%d errors=%d bytes=%d",
@@ -588,28 +594,6 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
 
 
 # --- Import ---
-
-def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
-    """Return ``"<member>: <error>"`` for every member whose data does not decompress or
-    fails its CRC, streaming each one in 1 MiB chunks so a multi-GB ``state.db`` is never
-    held in memory.
-
-    ``is_zipfile()``/``namelist()`` only read the central directory, so an archive with a
-    rotten member passes them and the damage surfaces as ``zlib.error``/``BadZipFile`` in
-    the middle of the restore, after earlier members already replaced the user's files
-    (#121258). Not ``zf.testzip()``: it lets ``zlib.error`` escape and names at most the
-    first bad member.
-    """
-    bad: list[str] = []
-    for member in members:
-        try:
-            with zf.open(member) as src:
-                while src.read(1 << 20):  # CRC is checked when the stream hits EOF
-                    pass
-        except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
-            bad.append(f"{member}: {exc}")
-    return bad
-
 
 def _import_skipped(rel: str) -> bool:
     """True for a HERMES_HOME-relative member the import deliberately does not restore: runtime
@@ -664,6 +648,7 @@ def run_import(args) -> Optional[int]:
 
         prefix = _detect_prefix(zf)
         members = [n for n in zf.namelist() if not n.endswith("/")]
+        dir_members = tuple(n for n in zf.namelist() if n.endswith("/"))
         file_count = len(members)
 
         print(f"Backup contains {file_count} files")
@@ -692,7 +677,7 @@ def run_import(args) -> Optional[int]:
         # Refuse damaged archives before writing any user files. Runtime and PM-local
         # members skipped below cannot block restoration of the portable data.
         print("\nChecking archive integrity ...")
-        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]])
+        corrupt = find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]])
         if corrupt:
             _print_capped(f"Error: backup archive is damaged ({len(corrupt)} member(s) fail to "
                           f"decompress or fail their CRC); nothing was restored:", corrupt, "  ")
@@ -708,7 +693,7 @@ def run_import(args) -> Optional[int]:
         try:
             with keep_host_import(args, zf, members, prefix, hermes_root) as keep_host:
                 restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk = _import_members(
-                    zf, members, prefix, hermes_root, file_count, keep_host)
+                    zf, members, prefix, hermes_root, file_count, dir_members, keep_host)
         except (OwnershipConflict, KeepHostRefused) as exc:
             print(f"\nImport refused; no files restored: {exc}")
             sys.exit(1)
@@ -803,7 +788,8 @@ def run_import(args) -> Optional[int]:
 
 
 def _import_members(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int,
+    dir_members: tuple[str, ...] = (), keep_host=None,
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Reserve all affected profiles before publishing even the first config file."""
     from gateway.runtime_ownership import exclusive_maintenance
@@ -813,6 +799,7 @@ def _import_members(
         if member.startswith(_EXTERNAL_PREFIX):
             continue  # restored under $HOME, outside every runtime authority
         rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
+        rel = rel.removeprefix(_SYMLINK_PREFIX)
         parts = Path(rel).parts
         if len(parts) >= 3 and parts[0] == "profiles":
             home = hermes_root / parts[0] / parts[1]
@@ -824,7 +811,7 @@ def _import_members(
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
         restore = keep_host.around(_import_members_exclusive) if keep_host else _import_members_exclusive
-        return restore(zf, members, prefix, hermes_root, file_count)
+        return restore(zf, members, prefix, hermes_root, file_count, dir_members)
 
 
 def _import_external_member(
@@ -849,19 +836,24 @@ def _import_external_member(
             except OSError:
                 pass
         return True
-    except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
+    except (OSError, *ZIP_MEMBER_READ_ERRORS) as exc:
         errors.append(f"  {member}: {exc}")
         return False
 
 
 def _import_members_exclusive(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int,
+    dir_members: tuple[str, ...] = (), keep_host=None,
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk)``.
 
     ``db_shrunk`` holds ``(rel, live_counts, imported_counts)`` for every session database the
     import replaced with one holding fewer rows — allowed, but never silently (#100960).
     ``kanban_shrunk`` is the same for a Kanban board with fewer tasks or events (#137157).
+
+    ``dir_members`` are the archive's directory entries (trailing slash): created first so a
+    restore reproduces empty folders. ``_symlinks/`` members are recreated last, so no regular
+    member is ever written through a link the same archive carries.
     """
     errors = []
     restored = 0
@@ -869,10 +861,17 @@ def _import_members_exclusive(
     skipped_runtime: list[str] = []
     db_shrunk: _ShrunkDbs = []
     kanban_shrunk: _ShrunkDbs = []
+    pending_links: list[tuple[str, str]] = []
+    root_resolved = hermes_root.resolve()
     home_dir = Path.home().resolve()
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()
+
+    def _skip_member(rel: str, parts: tuple[str, ...]) -> bool:
+        return _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts))
+
+    restore_directories(dir_members, prefix, root_resolved, _skip_member, errors)
 
     for member in members:
         # External memory-provider state captured under the reserved
@@ -897,6 +896,12 @@ def _import_members_exclusive(
         if not rel:
             continue
 
+        # Symlinks are archived under ``_symlinks/`` with the target text as content. Collect
+        # them and recreate every one after the regular members (links last).
+        if rel.startswith(_SYMLINK_PREFIX):
+            pending_links.extend(collect_symlink_member(rel, zf, member, _skip_member, skipped_runtime, errors))
+            continue
+
         try:
             parts = tuple(normalize_archive_parts(rel))
         except ValueError:
@@ -913,7 +918,7 @@ def _import_members_exclusive(
 
         # Security: reject absolute paths and traversals
         try:
-            target.resolve().relative_to(hermes_root.resolve())
+            target.resolve().relative_to(root_resolved)
         except ValueError:
             errors.append(f"  {rel}: path traversal blocked")
             continue
@@ -939,11 +944,14 @@ def _import_members_exclusive(
             if target.name in _SECRET_FILE_NAMES:
                 os.chmod(target, 0o600)
             restored += 1
-        except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
+        except (OSError, *ZIP_MEMBER_READ_ERRORS) as exc:
             errors.append(f"  {rel}: {exc}")
 
         if restored % 500 == 0:
             print(f"  {restored}/{file_count} files ...")
+
+    # Links last: every parent directory is real by now, and nothing is written through a link.
+    restored += restore_symlinks(pending_links, root_resolved, errors)
 
     return restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk
 
@@ -1903,11 +1911,14 @@ def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list
     scan_started = time.monotonic()
     logger.info("automatic backup phase=scan status=started")
     try:
-        files_to_add = list(_iter_backup_files(hermes_root, out_path)) + extra
+        entries = list(_iter_backup_entries(hermes_root, out_path))
     except OSError as exc:
         logger.warning("Full-zip backup: walk failed: %s", exc)
         return None
-    if not files_to_add:
+    files_to_add = [(abs_path, rel) for abs_path, rel, kind, _t in entries if kind == "file"] + extra
+    dirs_to_add = [rel for _a, rel, kind, _t in entries if kind == "dir"]
+    links_to_add = [(rel, target) for _a, rel, kind, target in entries if kind == "symlink"]
+    if not files_to_add and not dirs_to_add and not links_to_add:
         return None
     logger.info("automatic backup phase=scan status=complete duration_ms=%.1f files=%d",
                 (time.monotonic() - scan_started) * 1000, len(files_to_add))
@@ -1944,11 +1955,13 @@ def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list
     try:
         with _atomic_output_path(out_path, _publish_path) as archive_path, zipfile.ZipFile(
                 archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            write_zip_directories(zf, dirs_to_add, errors)
             _write_zip_entries(
                 zf, files_to_add, out_path, on_db_failure=_db_failure, track_bytes=False,
                 on_error=lambda rel, exc: errors.append(f"{rel}: {exc}"),
                 on_progress=lambda i: logger.info(
                     "automatic backup phase=archive status=progress completed=%d total=%d", i, len(files_to_add)))
+            write_zip_symlinks(zf, links_to_add, errors)
     except (OSError, _SQLiteSnapshotError) as exc:
         # The hidden partial is already gone; ``out_path`` may be a previous valid backup: keep it.
         logger.warning("Full-zip backup: zip write failed: %s", exc)
