@@ -51,7 +51,8 @@ def test_title_override_preserves_upstream_paste_preview(monkeypatch, override, 
     assert messages == original
 
 
-@pytest.mark.parametrize("text, titleable", [("/help", True), ("[CONTEXT COMPACTION] synthetic handoff", False)])
+@pytest.mark.parametrize("text, titleable", [("/help", False), ("/goal refactor the parser", True),
+                                             ("[CONTEXT COMPACTION] synthetic handoff", False)])
 def test_title_override_preserves_existing_control_message_eligibility(monkeypatch, text, titleable):
     agent = SimpleNamespace(_session_db=Mock(), session_id="test", _session_db_created=True)
     start = Mock()

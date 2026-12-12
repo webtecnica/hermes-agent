@@ -92,6 +92,44 @@ class TestGenerateTitle:
         assert is_titleable_user_message(msg) is True
         assert derive_title(msg) == "Review @file:notes.txt and fix the off-by-one"
 
+    @pytest.mark.parametrize("msg", ["/new", "/new   ", "/new\n", "  /compact", "/compact\r\n"])
+    def test_control_command_only_opener_is_not_titleable(self, msg):
+        """#168598: a turn that is only a slash command names a control action, not
+        a topic. The guard used to see the raw "/new" as non-empty prose, so the
+        turn renamed the session after the literal token instead of being skipped."""
+        assert is_titleable_user_message(msg) is False
+        assert derive_title(msg) is None
+
+    def test_command_with_prose_titles_from_the_prose(self):
+        """The command token is scaffolding, the words after it are the topic:
+        the title must not lead with "/goal" (#168598)."""
+        msg = "/goal refatorar o parser"
+
+        assert is_titleable_user_message(msg) is True
+        assert derive_title(msg) == "refatorar o parser"
+
+    def test_absolute_path_opener_is_prose_not_a_command(self):
+        """The one-segment rule: a leading absolute path carries a second slash,
+        so it is the user's text — the command guard must not eat it nor its
+        title (#168598)."""
+        msg = "/usr/local/bin/analisar.sh está lento"
+
+        assert is_titleable_user_message(msg) is True
+        assert derive_title(msg).startswith("/usr/local/bin")
+
+    def test_control_command_only_opener_never_reaches_the_title_model(self, tmp_path, fake_llm):
+        """A "/new" turn is no opener: no instant title, no upgrade thread, no
+        auxiliary request. Before the fix the guard passed "/new" and the title
+        model was asked to name a session after the command (#168598)."""
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "cli")
+
+        upgrade = maybe_auto_title(db, "sess-1", "/new", [], persistence=db)
+
+        assert upgrade is None
+        assert db.sessions.get_title("sess-1") is None
+        assert fake_llm.aux_requests() == []
+
     def test_title_input_budget_and_manual_attachments_stay_unread(self):
         title_input = build_title_input("Describe the release plan", "p" * MAX_TITLE_INPUT_CHARS)
 

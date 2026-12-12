@@ -316,8 +316,24 @@ def _attachment_only_opener(message: str) -> bool:
     return not residual.strip()
 
 
+# A leading slash COMMAND (``/new``, ``/compact``, ``/goal <prose>``): the first token is a single
+# path segment starting with "/", followed by whitespace or the end of the message. A token with a
+# second slash is an absolute path, not a command, and stays part of the user's prose (#168598).
+_LEADING_SLASH_COMMAND_RE = re.compile(r"^[ \t]*/[^\s/]+(?=\s|\Z)")
+
+
+def _strip_leading_slash_command(text: str) -> str:
+    """Drop a leading bare slash command, keeping whatever prose follows it; an absolute path is left alone."""
+    match = _LEADING_SLASH_COMMAND_RE.match(text or "")
+    return text[match.end():].lstrip() if match else (text or "")
+
+
 def _summarize_user_message(user_message: str) -> str:
-    """Text worth titling: describe a ``/skill`` invocation (it embeds the whole skill body), then strip wrappers."""
+    """Text worth titling: describe a ``/skill`` invocation (it embeds the whole skill body), then strip
+    wrappers and a leading slash command.
+
+    Removing the command makes a command-only turn reduce to nothing (not titleable) and makes a command
+    carrying prose title from the prose, never from the command token (#168598)."""
     if not user_message:
         return ""
     described = None
@@ -326,7 +342,8 @@ def _summarize_user_message(user_message: str) -> str:
         described = describe_skill_invocation(user_message)
     except Exception:
         logger.debug("Skill-scaffolding summary failed; titling raw", exc_info=True)
-    return strip_control_wrappers(user_message if described is None else described)
+    return _strip_leading_slash_command(
+        strip_control_wrappers(user_message if described is None else described))
 
 
 def build_title_input(user_message: str, title_preview: str | None = None) -> str:
@@ -356,7 +373,12 @@ def build_title_input(user_message: str, title_preview: str | None = None) -> st
 
 
 def is_titleable_user_message(user_message: str) -> bool:
-    """False for machine-authored openers and turns that reduce to nothing once scaffolding is stripped."""
+    """False for machine-authored openers and turns that reduce to nothing once scaffolding is stripped.
+
+    A turn that is only a control command (``/new``, ``/compact``) reduces to nothing: the command is the
+    action, not a topic, so it must not rename the session after the literal token (#168598). A command
+    followed by prose stays titleable, and its title comes from the prose.
+    """
     return (isinstance(user_message, str) and bool(user_message.strip()) and not user_message.lstrip().startswith(_MACHINE_PREFIXES)
             and bool(_summarize_user_message(user_message).strip())
             # An attachment-only opener (manual attach, no paste preview) is a
