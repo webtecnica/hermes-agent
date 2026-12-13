@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useEffect, useState } from 'react'
 
@@ -16,6 +17,7 @@ import { Loader2, RefreshCw } from '@/lib/icons'
 import { sameVersionLine, shortVersion } from '@/lib/version-label'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -34,6 +36,8 @@ import {
 } from '@/store/updates'
 import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
+import { useWindowMachineId, useWindowMachineLabel } from './machine-version'
+import { MachineVersionsGroup } from './machine-version-rows'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
   SettingsCard,
@@ -146,6 +150,17 @@ interface RedesignAboutProps {
   version: DesktopVersionInfo | null
 }
 
+/** The saved machines About lists under Machines. The window's own machine keeps its live row (with
+ *  its Check for updates) in the Version card and leaves this list, but only when a Version card row
+ *  stands for it: a Cloud window's machine has none, so it keeps its row here. */
+function useOtherMachines(remote: boolean, showBackend: boolean) {
+  const registry = useStore($connectionsRegistry)
+  const windowMachine = useWindowMachineId() ?? (remote ? null : LOCAL_CONNECTION_ID)
+  const windowMachineShown = showBackend || !remote
+
+  return registry?.connections.filter(connection => !windowMachineShown || connection.id !== windowMachine) ?? []
+}
+
 /** About & Updates (856:6778): one Version card naming this app, this computer's agent or the
  *  connected machine, and the update channel; build details under Advanced, then uninstall.
  *  Applying an update still runs in the updates overlay. */
@@ -162,6 +177,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
   const showDetails = Boolean(
     version && hasVersionDetailRows(version, { channel: Boolean(track), showVersions: false })
   )
+  const others = useOtherMachines(remote, showBackend)
 
   return (
     <SettingsContent>
@@ -183,6 +199,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
             {!clientOwned && <PrestageUpdatesRow />}
           </SettingsCard>
         </SettingsGroup>
+        {others.length > 0 && <MachineVersionsGroup connections={others} />}
         {showDetails && version && (
           <SettingsDisclosure description={pages.about.detailsDesc} title={t.settings.sections.advanced}>
             <VersionDetails showVersions={false} target={detailsTarget} version={version} />
@@ -309,12 +326,14 @@ function GatewayVersionRow({ version }: { version: DesktopVersionInfo | null }):
     (value): value is string => !!value && value !== 'unknown'
   )
   const lead = reported ? `v${shortVersion(reported)}` : ''
+  // Named like every machine row below it; a window with no saved row keeps the generic title.
+  const label = useWindowMachineLabel()
 
   return (
     <ListRow
       action={<UpdateRowAction canCheck target="backend" />}
       description={statusDescription(lead, view, lastChecked)}
-      title={pages.about.connectedMachine}
+      title={label || pages.about.connectedMachine}
     />
   )
 }

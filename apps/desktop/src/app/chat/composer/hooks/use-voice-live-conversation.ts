@@ -29,7 +29,7 @@ import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
-import { delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
+import { answeredByVoice, delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -225,6 +225,9 @@ export function useVoiceLiveConversation({
   // The last user words a delegation took (`delegationPrompt`'s `delegatedThrough`): a later request
   // must not repeat them. A new call's fragments are new objects, so it starts clean.
   const delegatedThroughRef = useRef<LiveTranscriptFragment | null>(null)
+  // Where the boundary stood before the captions last took words as the voice's answer: a hand-off
+  // that then arrives with no newer words is for those words (its restating ack read as an answer).
+  const captionTakenFromRef = useRef<null | { from: LiveTranscriptFragment | null }>(null)
   const lastProgressAtRef = useRef(0)
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
@@ -247,6 +250,20 @@ export function useVoiceLiveConversation({
     () =>
       new LiveVoiceCaptions({
         begin: () => latest.current.beginSpokenLine?.() ?? null,
+        // Words shown as "You said" with the voice's answer were the voice's: like a hand-off, they
+        // are taken. Words it asked back about stay for the request they open.
+        filedHeard: endMs => {
+          const window = sessionRef.current?.contextWindow() ?? []
+          const from = delegatedThroughRef.current ? window.indexOf(delegatedThroughRef.current) : -1
+          const filed = window.findLast(
+            (fragment, index) => index > from && fragment.speaker === 'user' && fragment.endMs <= endMs
+          )
+
+          if (filed && answeredByVoice(window, filed)) {
+            captionTakenFromRef.current = { from: delegatedThroughRef.current }
+            delegatedThroughRef.current = filed
+          }
+        },
         isSpeaking: () => speakingRef.current
       })
   )
@@ -485,11 +502,31 @@ export function useVoiceLiveConversation({
     const asksStatus = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
       action !== 'cancel' && taskInCallRef.current && isVoiceStatusQuestion(prompt)
 
+    /** Not a Hermes turn: a status question (above), or a hand-off with nothing the user said and
+     *  no request the engine named. That one is the voice's own words: GPT-Live at call start voiced
+     *  an invented "user" question and delegated it, and the transcript filed as the request had
+     *  Hermes answer it. A hand-off carries only words the user's input transcription produced. */
+    const notForHermes = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
+      (action !== 'cancel' && !prompt) || asksStatus(prompt, action)
+
     /** A status question said in the same breath as a change ("…swap Paris for Rome. How's it
      *  going?": one utterance, the pause between them is under the settle) is still the voice's to
      *  answer: only the change reaches Hermes. A bare status question stays whole for asksStatus. */
     const withoutTaskStatus = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
       (action !== 'cancel' && taskInCallRef.current && withoutStatusQuestions(prompt)) || prompt
+
+    /** The user words a delegation takes: those after the boundary or, when none are newer, the
+     *  ones the captions last took as the voice's (a hand-off still came for them). */
+    const heardForDelegation = (context: LiveTranscriptFragment[]) => {
+      const taken = captionTakenFromRef.current
+      captionTakenFromRef.current = null
+      const owned = delegatedThroughRef.current
+      const heard = delegationPrompt(context, owned)
+
+      return !heard.said && taken
+        ? { heard: delegationPrompt(context, taken.from), owned: taken.from }
+        : { heard, owned }
+    }
 
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: fallback => latest.current.onAuthFallback?.(fallback, modeRef.current),
@@ -579,8 +616,8 @@ export function useVoiceLiveConversation({
         }
 
         const utterance = options?.utterance ?? utteranceIdRef.current
-        const owned = delegatedThroughRef.current
-        const heard = delegationPrompt(context, owned)
+        const { heard, owned } = heardForDelegation(context)
+
         // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
         const { prompt: said, restatement } = delegationTurn(
           heard,
@@ -594,7 +631,7 @@ export function useVoiceLiveConversation({
             ? // Judged whole: "Use Rome. How's it going?" is a change even though "Use Rome." alone is
               // too short to read as one; Hermes still gets only the change (heardPrompt).
               !(await asideForTask(utterance, options.request ?? ''))
-            : asksStatus(heardPrompt, options?.action)
+            : notForHermes(heardPrompt, options?.action)
 
         if (ignored) {
           // The voice answers a status question itself: those words are handled, never the next
