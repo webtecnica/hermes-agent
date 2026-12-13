@@ -313,6 +313,11 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # (matcher, callback, plugin_name), platform handler factories (lowercase platform -> list).
         self._plugins: dict[str, LoadedPlugin] = {}
         self._hooks: dict[str, list[Callable]] = {}
+        # What hook dispatch reads. Normally the same object as ``_hooks``; a force reload freezes a
+        # copy of the pre-sweep generation here before ``unload()`` empties the live map, so a hook
+        # fired mid-sweep is still decided by the previous generation instead of an empty registry
+        # (#168941). The sweep repoints it at ``_hooks`` when it finishes — one atomic assignment.
+        self._published_hooks: dict[str, list[Callable]] = self._hooks
         self._hook_owners: dict[tuple[str, int], str] = {}
         # Fallback hooks registered by a memory provider before general discovery.
         self._memory_hook_registrations: dict[tuple[str, str], list[PluginRegistration]] = {}
@@ -499,10 +504,20 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # Read before the scan: a tree that moves while the sweep runs differs at the next compare.
             self.tree_signature = plugin_tree_signature()
             if force:
-                self.unload()  # the ledger owns teardown of process-global registries
+                # Keep answering hooks from the pre-sweep generation while unload() empties the live
+                # registry; the sweep publishes its own generation when (and only when) it finishes.
+                # Do not lock the hook path for this: dispatch keeps reading a frozen copy (#168941).
+                self._freeze_dispatch_hooks()
+                try:
+                    self.unload()  # the ledger owns teardown of process-global registries
+                except BaseException:
+                    self._publish_dispatch_hooks()
+                    raise
             if env_var_enabled("HERMES_SAFE_MODE"):
                 logger.info("HERMES_SAFE_MODE=1 — plugin discovery skipped")
                 self._discovered = True
+                if force:
+                    self._publish_dispatch_hooks()
                 return
             # Flag set up front as a re-entrancy guard (register() can trigger discovery again) but
             # reset on failure so a failed scan is NOT cached as "discovered with an empty registry"
@@ -532,6 +547,11 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except BaseException:
                 self._discovered = False
                 raise
+            finally:
+                if force:
+                    # The sweep owns the new generation: hand dispatch the live map even when the
+                    # sweep raised, so the frozen pre-sweep copy is never served indefinitely.
+                    self._publish_dispatch_hooks()
             loaded_after = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
             reloaded_keys = [
                 k for k, old_mod in loaded_before.items()
@@ -543,6 +563,29 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._notify_plugin_loaded(loaded_before_keys)
         if reloaded_keys:
             self._notify_plugins_reloaded(reloaded_keys)
+
+    def _freeze_dispatch_hooks(self) -> None:
+        """Publish a frozen copy of the current hook callbacks to dispatch.
+
+        Called before a force reload empties ``_hooks``. The copy is what every ``invoke_hook`` /
+        ``ainvoke_hook`` / ``has_hook`` reads until :meth:`_publish_dispatch_hooks` swaps in the
+        generation the sweep built, so no caller ever observes the half-emptied registry (#168941).
+        The copy is never mutated: disposal during ``unload()`` removes callbacks from the live map,
+        not from here.
+        """
+        self._published_hooks = {name: list(callbacks) for name, callbacks in self._hooks.items()}
+
+    def _publish_dispatch_hooks(self) -> None:
+        """Atomically hand hook dispatch the live map built by the finished sweep (#168941)."""
+        self._published_hooks = self._hooks
+
+    def _dispatch_hook_callbacks(self, hook_name: str) -> tuple[Callable, ...]:
+        """Callback snapshot dispatch serves for *hook_name* — the live generation, or the frozen
+        previous one while a force-reload sweep is between ``unload()`` and its final publish."""
+        published = getattr(self, "_published_hooks", None)
+        if published is None:  # doubles that only model ``_hooks``
+            published = getattr(self, "_hooks", {})
+        return tuple(published.get(hook_name, ()))
 
     def _re_register_config_hooks_after_force(self) -> None:
         """Restore config-owned shell hooks/outbound webhooks after a force clear; each guarded
