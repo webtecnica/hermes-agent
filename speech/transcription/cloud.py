@@ -532,6 +532,14 @@ def _resolve_openai_audio_client_config() -> tuple[str, str]:
         "stt", selected, "neither stt.openai.api_key in config nor VOICE_TOOLS_OPENAI_KEY/OPENAI_API_KEY is set"))
 
 
+# Fields an OpenAI-compatible transcription response may carry. Used to tell a
+# real provider envelope from literal dictated JSON that happens to have a
+# "text" key (#169471).
+_TRANSCRIPT_ENVELOPE_KEYS = frozenset({
+    "text", "usage", "logprobs", "language", "duration", "segments", "words", "task",
+})
+
+
 def _unwrap_json_transcript_layers(text: str) -> str:
     """Unwrap nested ``{ "text": "<json string>" }`` envelopes in a transcript.
 
@@ -539,8 +547,9 @@ def _unwrap_json_transcript_layers(text: str) -> str:
     outer response's ``text`` field holds a *stringified* inner
     ``{ text, usage, ... }`` object, so a single unwrap leaves raw JSON in the
     user's message. Unwrap while the whole string is a JSON object with a
-    string ``text``; bounded so genuine dictation of JSON code (or a
-    non-``text`` JSON payload) passes through unchanged."""
+    string ``text`` *and* only known transcription-response keys; bounded so
+    genuine dictation of JSON code (or a non-``text`` JSON payload) passes
+    through unchanged."""
     for _ in range(8):
         candidate = text.strip()
         if not candidate.startswith("{"):
@@ -550,6 +559,12 @@ def _unwrap_json_transcript_layers(text: str) -> str:
         except (ValueError, TypeError):
             break
         if not isinstance(parsed, dict) or not isinstance(parsed.get("text"), str):
+            break
+        # #169471: a ``text`` key alone does not make an envelope. Requiring
+        # every key to be a known response field keeps dictated JSON such as
+        # {"text": "draft", "status": "approved"} literal instead of reducing
+        # it to "draft" (and dropping the other keys).
+        if not parsed.keys() <= _TRANSCRIPT_ENVELOPE_KEYS:
             break
         text = parsed["text"]
         if not text.strip():
