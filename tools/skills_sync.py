@@ -275,6 +275,7 @@ class _SyncState:
     suppressed: list[str] = field(default_factory=list)
     relocated: list[str] = field(default_factory=list)
     shadowed_by_external: list[str] = field(default_factory=list)
+    category_descriptions: list[str] = field(default_factory=list)  # DESCRIPTION.md paths (re)written
     active_index: Optional[dict[str, list[Path]]] = None  # rename-recovery indexes are expensive on
     hub_paths: set[str] = field(default_factory=set)  # bind mounts: built lazily, only when needed
 
@@ -382,18 +383,145 @@ def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, des
     st.say(f"  ↑ {skill_name} (updated)")
 
 
-def _seed_category_descriptions(bundled_dir: Path, only_dirs: Optional[set[Path]]) -> None:
-    """Copy category DESCRIPTION.md files not already present; ``only_dirs`` restricts
-    seeding to the essential skills' categories on opted-out profiles."""
-    for desc_md in bundled_dir.rglob("DESCRIPTION.md"):
-        dest_desc = _skills_dir() / desc_md.relative_to(bundled_dir)
-        if (only_dirs is not None and dest_desc.parent not in only_dirs) or dest_desc.exists():
+# --- category descriptions -------------------------------------------------------------------
+# A category's DESCRIPTION.md is prose about the skills in that directory, and BOTH trees install
+# into the same ``~/.hermes/skills/<category>/``: the bundled ``skills/`` seed and the official
+# ``optional-skills/`` installs. The file is therefore profile state owned by the updater only
+# while it still holds the bytes the updater wrote, tracked by content hash under this manifest
+# key namespace (never by mtime, never by guesswork).
+CATEGORY_DESC_KEY_PREFIX = "@category-description/"
+
+# Fingerprints of every category DESCRIPTION.md this repo has ever shipped, current versions
+# excluded (generated with `git log --all --name-only -- 'skills/*/DESCRIPTION.md'`, hashing each
+# historical blob). Profiles seeded before this module tracked description hashes hold one of
+# these byte-for-byte with no provenance entry; matching proves the copy is ours, so the next
+# sync may refresh it. Content-addressed only — a user edit cannot match by accident.
+_LEGACY_CATEGORY_DESCRIPTION_HASHES = frozenset({
+    "0353b0693e7844d9afb994128cb68ad1", "0ea7fd3847b52fecb4460d94e3404475",
+    "1a0dc731ad2385cb16759a9b738194b3", "1f30b2323fa5042c42bd0f661aeb930a",
+    "23e2d8062d8665194dea61709527fe0f", "29ab4486a120a6b8a85b0d8419d5e3ff",
+    "2a0feb3ca8cf634b6c185c1086f19412", "2d085a97d6ffeb9a5d6838be43f85811",
+    "2d86c1c9413e52656baf84ff6ad29fae", "2f911cdca2d7d194f0304f17d814df89",
+    "361140da354fd41f1d0c8847ff462a0a", "3cdc38a40fde78fa581f685ac99c778d",
+    "50c13c9f14d5e6394904f71abebaef21", "612e16e7815156a72baecda990c6efbf",
+    "679da6139e488bbed73fc5c2e07fd906", "6a5da46b1c254ef88aa794b6c06cb0ab",
+    "6e9a2f802b0eee93455f2166c20ec886", "6fc429b76ff775f5da5276f77607e766",
+    "a052ed894acfb23ff3e0f1e3e721fffe", "aaed8f1c21007ccf5d20c754e8ee4c8a",
+    "be51cce171fd4dc34478a96b5ff6debb", "bf06971ae54a132bec86a47a4da8ceae",
+    "c8906e635813e8da147485a4de3e7c0c", "cb971274f965e9c283ddd295e50800d1",
+    "cf956ea969dc0d54022a015897aea126", "dd183e3fdd759ed059662b8a7c95b9c1",
+    "decba1975518bbf6579ee91e6f5c02a3", "e954ac800479a0eccf28c2fea95174ac",
+    "f20c8fad3b470accb5dc1a502ef918f7", "f73568a8b60c238a53ccb904f1c13f25",
+    "f7d7519b51f48ec54f798dbf6d9768db", "fc2c231137e42e7c2b5f054a7f2bafdb",
+})
+
+
+def is_category_description_key(name: str) -> bool:
+    """Whether a manifest key tracks a category DESCRIPTION.md rather than a skill."""
+    return name.startswith(CATEGORY_DESC_KEY_PREFIX)
+
+
+def _category_desc_key(rel_posix: str) -> str:
+    return CATEGORY_DESC_KEY_PREFIX + rel_posix
+
+
+def _file_hash(path: Optional[Path]) -> str:
+    """MD5 of one file's bytes; "" when it is absent or unreadable."""
+    if path is None:
+        return ""
+    try:
+        return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+    except OSError:
+        return ""
+
+
+def _write_category_description(st: "_SyncState", desc_md: Path, dest_desc: Path, key: str) -> None:
+    try:
+        dest_desc.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(desc_md, dest_desc)
+    except OSError as e:
+        st.say(f"  ! Failed to write category description {dest_desc}: {e}")
+        return
+    st.manifest[key] = _file_hash(dest_desc)
+    st.category_descriptions.append(dest_desc.relative_to(_skills_dir()).as_posix())
+
+
+def _materialize_category_description(st: "_SyncState", desc_md: Path, dest_desc: Path,
+                                      peer_desc: Optional[Path], keep_peer: bool = True) -> None:
+    """Bring one category DESCRIPTION.md in line with the tree that owns the category.
+
+    The decision is the hash the last seed recorded in the manifest (``CATEGORY_DESC_KEY_PREFIX``),
+    never a timestamp:
+
+    * absent destination -> copy and record;
+    * recorded hash still matching -> ours, refresh when the source text moved on;
+    * recorded hash no longer matching -> the user edited it: keep it and report ``user_modified``;
+    * no record (seeded before hashes were tracked) -> adopt only when the bytes are one of the
+      texts this repo ships (either tree, or the legacy fingerprints above); anything else is
+      indistinguishable from a hand edit and is left alone.
+
+    ``peer_desc`` is the same category's description in the OTHER tree. Its bytes always prove the
+    copy is upstream's, but they are only *kept in place* when ``keep_peer`` is set: the bundled
+    seed passes True so a merged category whose prose came from an official optional install is
+    never reverted, while installing an official skill passes False so a stale bundled copy is
+    upgraded to the optional description that describes the skills the user just added.
+    """
+    try:
+        rel = dest_desc.relative_to(_skills_dir()).as_posix()
+    except ValueError:
+        return  # not under this profile's skills tree (bad join) — never touch it
+    src_hash = _file_hash(desc_md)
+    if not src_hash:
+        return
+    key = _category_desc_key(rel)
+    recorded = st.manifest.get(key, "")
+    peer_hash = _file_hash(peer_desc)
+    shipping = {src_hash, peer_hash} - {""}                    # proof that the bytes are ours
+    current = shipping if keep_peer else {src_hash}            # ... and that they need no rewrite
+    dest_hash = _file_hash(dest_desc) if dest_desc.exists() else ""
+
+    if not dest_hash:                                          # nothing seeded here yet
+        _write_category_description(st, desc_md, dest_desc, key)
+        return
+    if recorded:
+        if dest_hash != recorded:                              # user edit: keep, report, never overwrite
+            st.user_modified.append(rel)
+            st.say(f"  ~ {rel} (user-modified category description, kept)")
+            return
+        if dest_hash in current:                               # already the text this tree wants
+            return
+        _write_category_description(st, desc_md, dest_desc, key)
+        return
+    if dest_hash in shipping or dest_hash in _LEGACY_CATEGORY_DESCRIPTION_HASHES:
+        if dest_hash == src_hash:
+            st.manifest[key] = dest_hash                       # pristine copy: baseline, nothing to do
+            return
+        _write_category_description(st, desc_md, dest_desc, key)
+        return
+    st.user_modified.append(rel)
+    st.say(f"  ~ {rel} (category description of unknown origin, kept)")
+
+
+def _seed_category_descriptions(st: "_SyncState", root: Path, only_dirs: Optional[set[Path]],
+                                peer_dir: Optional[Path] = None, keep_peer: bool = True) -> None:
+    """Track category DESCRIPTION.md files under ``root`` into the profile.
+
+    ``root`` is the bundled tree during a sync and the official ``optional-skills/`` tree when an
+    optional skill is installed; ``only_dirs`` restricts seeding to the categories in it (an
+    opted-out profile only seeds its essential ones, an install only its own category).
+    ``peer_dir`` is the other tree, whose text also counts as updater-owned; ``keep_peer`` decides
+    whether that text is left in place or upgraded to ``root``'s (see
+    :func:`_materialize_category_description`).
+    """
+    for desc_md in root.rglob("DESCRIPTION.md"):
+        rel = desc_md.relative_to(root)
+        if rel.parent == Path("."):
+            continue  # tree-level readme (e.g. optional-skills/DESCRIPTION.md), not a category
+        dest_desc = _skills_dir() / rel
+        if only_dirs is not None and dest_desc.parent not in only_dirs:
             continue
-        try:
-            dest_desc.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(desc_md, dest_desc)
-        except OSError as e:
-            logger.debug("Could not copy %s: %s", desc_md, e)
+        _materialize_category_description(
+            st, desc_md, dest_desc, peer_dir / rel if peer_dir else None, keep_peer=keep_peer)
 
 
 def sync_skills(quiet: bool = False) -> dict:
@@ -406,7 +534,8 @@ def sync_skills(quiet: bool = False) -> dict:
     bundled_dir = _get_bundled_dir()
     if not bundled_dir.exists():
         return {"copied": [], "updated": [], "skipped": 0, "user_modified": [], "cleaned": [],
-                "suppressed": [], "total_bundled": 0, "optional_provenance_backfilled": []}
+                "suppressed": [], "total_bundled": 0, "optional_provenance_backfilled": [],
+                "category_descriptions": []}
     _skills_dir().mkdir(parents=True, exist_ok=True)
     bundled_skills = _discover_bundled_skills(bundled_dir)
     if essential_only:
@@ -438,7 +567,8 @@ def sync_skills(quiet: bool = False) -> dict:
     # on disk (active or archived) keeps its entry: it is the only provenance record, and without it the
     # copy reads as agent-authored ("Learned", editable) (#95415). Skipped when opted out: bundled_skills
     # is only the essential set there, so cleaning would drop tracking for everything else.
-    removed = [] if essential_only else sorted(set(st.manifest) - {name for name, _ in bundled_skills})
+    removed = [] if essential_only else sorted(
+        set(st.manifest) - {name for name, _ in bundled_skills} - {k for k in st.manifest if is_category_description_key(k)})
     present = set()
     if removed:  # curator archive is flat: directory name == skill name
         archive = _skills_dir() / ".archive"
@@ -448,13 +578,15 @@ def sync_skills(quiet: bool = False) -> dict:
     for name in cleaned:
         del st.manifest[name]
     _seed_category_descriptions(
-        bundled_dir,
-        {_compute_relative_dest(src, bundled_dir).parent for _, src in bundled_skills} if essential_only else None)
+        st, bundled_dir,
+        {_compute_relative_dest(src, bundled_dir).parent for _, src in bundled_skills} if essential_only else None,
+        peer_dir=_get_optional_dir())
     _write_manifest(st.manifest)
     return {
         "copied": st.copied, "updated": st.updated, "skipped": st.skipped, "user_modified": st.user_modified,
         "cleaned": cleaned, "suppressed": st.suppressed, "relocated": st.relocated,
         "total_bundled": len(bundled_skills),
+        "category_descriptions": st.category_descriptions,
         "optional_provenance_backfilled": _backfill_optional_provenance(quiet=quiet),
         "shadowed_by_external": st.shadowed_by_external,
         "skipped_opt_out": essential_only}  # lets callers report "opted out", not a normal sync
@@ -495,6 +627,8 @@ if __name__ == "__main__":
         parts.append(f"{len(names)} user-modified (kept): {shown}")
     if result["cleaned"]:
         parts.append(f"{len(result['cleaned'])} cleaned from manifest")
+    if descs := result.get("category_descriptions"):
+        parts.append(f"{len(descs)} category description(s) refreshed")
     if backfilled := result.get("optional_provenance_backfilled"):
         parts.append(f"{len(backfilled)} official optional backfilled")
     print(f"\nDone: {', '.join(parts)}. {result['total_bundled']} total bundled.")

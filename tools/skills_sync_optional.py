@@ -113,6 +113,44 @@ def _optional_skill_index() -> dict[str, tuple[str, str, Path]]:
     return index
 
 
+def _category_of(install_path: str) -> str:
+    """``"mlops/training/trl-fine-tuning"`` -> ``"mlops/training"``; flat installs -> ``""``."""
+    parts = [part for part in str(install_path).strip("/").split("/") if part]
+    return "/".join(parts[:-1])
+
+
+def materialize_official_category_description(category: str) -> list[str]:
+    """Write/refresh ``skills/<category>/DESCRIPTION.md`` from the official optional tree.
+
+    The category prose of ``optional-skills/<category>/`` is shipped but never read at runtime
+    (``optional-skills/`` is not a skill root), so installing an official optional skill has to
+    copy it into the profile — otherwise a merged category keeps the bundled description, which
+    may describe none of the skills that are actually there. Runs through the same
+    hash-provenance seeder as the bundled seed, so a description the user edited is never
+    overwritten. No-op when this checkout ships no description for the category (live-repo and
+    third-party catalog stubs).
+    """
+    ss = _ss()
+    category = str(category or "").strip("/")
+    if not category:
+        return []
+    parts = category.split("/")
+    optional_dir = ss._get_optional_dir()
+    if not (optional_dir / Path(*parts) / "DESCRIPTION.md").is_file():
+        return []
+    try:
+        peer_dir = ss._get_bundled_dir()
+    except Exception:  # no local checkout to compare against — provenance still works
+        peer_dir = None
+    st = ss._SyncState(manifest=ss._read_manifest(), quiet=True)
+    before = dict(st.manifest)
+    ss._seed_category_descriptions(st, optional_dir, {ss._skills_dir() / Path(*parts)},
+                                   peer_dir=peer_dir, keep_peer=False)
+    if st.manifest != before:
+        ss._write_manifest(st.manifest)
+    return st.category_descriptions
+
+
 def _move_to_restore_backup(path: Path, backup_root: Path) -> str:
     """Move an existing skill directory into a restore backup, preserving rel path."""
     ss = _ss()
@@ -158,6 +196,7 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
         if not dest.exists():
             ss._copy_dir(src, dest)
             restored.append(folder_name)
+        materialize_official_category_description(_category_of(install_path))
     return {
         "ok": True, "message": "Official optional skill repair complete.", "restored": restored,
         "backfilled": _backfill_optional_provenance(quiet=True), "backed_up": backed_up,
@@ -225,6 +264,7 @@ def _backfill_optional_provenance(quiet: bool = False) -> list[str]:
             "installed_at": timestamp, "updated_at": timestamp}
         existing_paths.add(install_path)
         backfilled.append(lock_name)
+        materialize_official_category_description(_category_of(install_path))
         if not quiet:
             print(f"  = {lock_name} (official optional provenance backfilled)")
     if backfilled:  # atomic: a mid-write crash must not wipe provenance (reader resets bad JSON)

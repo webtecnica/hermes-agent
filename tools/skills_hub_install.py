@@ -240,6 +240,15 @@ def install_from_quarantine(
         record_installed(safe_skill_name)
     except Exception:
         logger.debug("Unable to record skill install lifecycle for %s", safe_skill_name, exc_info=True)
+    if safe_category and bundle.source == "official":
+        # Official optional skills install into a category whose prose lives only in
+        # optional-skills/ (never a runtime skill root), so materialize the category
+        # DESCRIPTION.md now — hash-guarded, so a user-edited description is left alone.
+        try:
+            from tools.skills_sync_optional import materialize_official_category_description
+            materialize_official_category_description(safe_category)
+        except Exception:
+            logger.debug("Could not materialize the category description for %s", safe_category, exc_info=True)
     return install_dir
 
 
