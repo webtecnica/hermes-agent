@@ -391,28 +391,31 @@ def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, des
 # key namespace (never by mtime, never by guesswork).
 CATEGORY_DESC_KEY_PREFIX = "@category-description/"
 
-# Fingerprints of every category DESCRIPTION.md this repo has ever shipped, current versions
-# excluded (generated with `git log --all --name-only -- 'skills/*/DESCRIPTION.md'`, hashing each
-# historical blob). Profiles seeded before this module tracked description hashes hold one of
-# these byte-for-byte with no provenance entry; matching proves the copy is ours, so the next
-# sync may refresh it. Content-addressed only — a user edit cannot match by accident.
+# Every text either tree has ever committed at a category path, current versions included. Generated
+# once from this repo's history and frozen here because a profile seeded before this module tracked
+# description hashes holds one of these byte-for-byte with no provenance entry; matching proves the
+# copy is ours, so the next sync may refresh (or merely baseline) it. Content-addressed only — a user
+# edit cannot match by accident. Regenerate by listing the paths with
+# `git log origin/main --format= --name-only -- 'skills/*/DESCRIPTION.md' 'optional-skills/*/DESCRIPTION.md'`
+# and taking the md5 of every historical blob (`git show <commit>:<path>`).
 _LEGACY_CATEGORY_DESCRIPTION_HASHES = frozenset({
-    "0353b0693e7844d9afb994128cb68ad1", "0ea7fd3847b52fecb4460d94e3404475",
-    "1a0dc731ad2385cb16759a9b738194b3", "1f30b2323fa5042c42bd0f661aeb930a",
-    "23e2d8062d8665194dea61709527fe0f", "29ab4486a120a6b8a85b0d8419d5e3ff",
-    "2a0feb3ca8cf634b6c185c1086f19412", "2d085a97d6ffeb9a5d6838be43f85811",
-    "2d86c1c9413e52656baf84ff6ad29fae", "2f911cdca2d7d194f0304f17d814df89",
-    "361140da354fd41f1d0c8847ff462a0a", "3cdc38a40fde78fa581f685ac99c778d",
-    "50c13c9f14d5e6394904f71abebaef21", "612e16e7815156a72baecda990c6efbf",
-    "679da6139e488bbed73fc5c2e07fd906", "6a5da46b1c254ef88aa794b6c06cb0ab",
-    "6e9a2f802b0eee93455f2166c20ec886", "6fc429b76ff775f5da5276f77607e766",
-    "a052ed894acfb23ff3e0f1e3e721fffe", "aaed8f1c21007ccf5d20c754e8ee4c8a",
-    "be51cce171fd4dc34478a96b5ff6debb", "bf06971ae54a132bec86a47a4da8ceae",
-    "c8906e635813e8da147485a4de3e7c0c", "cb971274f965e9c283ddd295e50800d1",
-    "cf956ea969dc0d54022a015897aea126", "dd183e3fdd759ed059662b8a7c95b9c1",
-    "decba1975518bbf6579ee91e6f5c02a3", "e954ac800479a0eccf28c2fea95174ac",
-    "f20c8fad3b470accb5dc1a502ef918f7", "f73568a8b60c238a53ccb904f1c13f25",
-    "f7d7519b51f48ec54f798dbf6d9768db", "fc2c231137e42e7c2b5f054a7f2bafdb",
+    "0353b0693e7844d9afb994128cb68ad1", "0ea7fd3847b52fecb4460d94e3404475", "12da8461b735ef5dd75c842708d40463",
+    "19f1e13c479482f525d7de07bc09a1c4", "1a0dc731ad2385cb16759a9b738194b3", "1b976a44891eeeb80654e8c312036ce6",
+    "1f30b2323fa5042c42bd0f661aeb930a", "1f3234609e13f82366d9a0da1060cd96", "23e2d8062d8665194dea61709527fe0f",
+    "27d5ebda7bef44b630797f7c82190b1f", "29ab4486a120a6b8a85b0d8419d5e3ff", "2d085a97d6ffeb9a5d6838be43f85811",
+    "2d86c1c9413e52656baf84ff6ad29fae", "2e489341b5b5fa9c50cfd0290c143cdb", "2f8f42416bb7898666468e50d4346f65",
+    "2f911cdca2d7d194f0304f17d814df89", "359f2c8f21e18472f416a67eb9d87643", "361140da354fd41f1d0c8847ff462a0a",
+    "3cdc38a40fde78fa581f685ac99c778d", "50c13c9f14d5e6394904f71abebaef21", "612e16e7815156a72baecda990c6efbf",
+    "6a5da46b1c254ef88aa794b6c06cb0ab", "6ba0babf07ee315e9898e5c1a3708c25", "6e9a2f802b0eee93455f2166c20ec886",
+    "6fc429b76ff775f5da5276f77607e766", "74d997958cc777934834a261ef0f12fa", "781887568eaa45f3e8f45bc9038fb1c6",
+    "7be45ed949560ffcba2d8f1479e2a0ed", "7c3bdc83490775373dd65683cbbae034", "7ca21f8c7a919b24163acca0599e5ae7",
+    "83c01eba12b00d8b1ed409d1288f6513", "980690130f2eaf858a33ddaba476cb16", "9ef828f6e88c16ad2d4cf66cb1d91d79",
+    "a052ed894acfb23ff3e0f1e3e721fffe", "aaed8f1c21007ccf5d20c754e8ee4c8a", "af8338e9d60a011c0546f0913805ad08",
+    "bbabead69e0a469d7c82baa625db65c5", "be51cce171fd4dc34478a96b5ff6debb", "bf06971ae54a132bec86a47a4da8ceae",
+    "c8906e635813e8da147485a4de3e7c0c", "cb971274f965e9c283ddd295e50800d1", "cf956ea969dc0d54022a015897aea126",
+    "dd183e3fdd759ed059662b8a7c95b9c1", "decba1975518bbf6579ee91e6f5c02a3", "df3a0ef8a06af9f7c79a6f6db80ec8b8",
+    "f20c8fad3b470accb5dc1a502ef918f7", "f73568a8b60c238a53ccb904f1c13f25", "f7d7519b51f48ec54f798dbf6d9768db",
+    "fc2c231137e42e7c2b5f054a7f2bafdb", "fcde153624f18804b2bbde6d0cb9a30c",
 })
 
 
