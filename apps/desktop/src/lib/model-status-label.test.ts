@@ -42,6 +42,11 @@ describe('model-status-label', () => {
     expect(displayModelName('ernie-5.1')).toBe('ERNIE 5.1')
     expect(displayModelName('baai/bge-m3')).toBe('BGE M3')
     expect(displayModelName('openai')).toBe('OpenAI')
+    // MTP is an acronym (multi-token prediction), like FP8 — never "Mtp" (#161666).
+    expect(displayModelName('qwen3.8-27b-mtp')).toBe('Qwen3.8 27B MTP')
+    expect(displayModelName('org/qwen3.8-27b-mtp')).toBe('Qwen3.8 27B MTP')
+    // `-mtp` stays part of the name: it is not a variant tag taxonomy entry.
+    expect(modelVariantTag('qwen3.8-27b-mtp')).toBe('')
   })
 
   it('capitalises parameter counts the way vendors write them (#85849)', () => {
